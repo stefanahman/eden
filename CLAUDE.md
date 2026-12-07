@@ -36,6 +36,7 @@ Arch:  `sudo pacman -S bats shellcheck github-cli`
 
 ## Versioning
 
+- eden follows main only: `eden update` pulls main and has no release tracks. Tags, `VERSION` and `CHANGELOG.md` are markers of history, not what a machine runs.
 - Semver in `VERSION` at repo root; `eden --version` prints it.
 - Cut releases via `bin/eden-publish [--major|--minor|--patch] [--since REF]` (maintainer-only). Defaults to `--patch`. Generates `CHANGELOG.md` entries from conventional commits (`feat:`, `fix:`, `perf:`, `refactor:`) since the last tag in main's history, or since `REF`; tags, pushes, and creates a GitHub release. A release tag outside main's history (its commit amended after tagging) is refused, with main's own commit of that release named for `--since`.
 - Use conventional commits (`type(scope): description`) so the changelog generates cleanly.

@@ -29,10 +29,11 @@ eden plant      # link the shared base into $HOME
 ```
 
 The script clones eden into `~/eden` and puts the `eden` command in
-`~/.local/bin`, pinned to the latest release. It needs only git. To do
-it by hand: `git clone https://github.com/stefanahman/eden ~/eden`,
-then `~/eden/install.sh`; `install.sh --help` lists the other tracks,
-a pinned release or main.
+`~/.local/bin`. It needs only git. To do it by hand: `git clone
+https://github.com/stefanahman/eden ~/eden`, then `~/eden/install.sh`.
+eden follows main: `eden update` pulls main, and a checkout held at
+another commit by hand is refused and left there, from the commit that
+made eden follow main only on ([ARCHITECTURE](ARCHITECTURE.md)).
 
 ## Quick start
 
