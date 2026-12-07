@@ -93,11 +93,12 @@ HELP
             echo "Run all grafters, or a specific one"
             [[ "$full" ]] && cat <<'HELP'
 
-Usage: eden graft [name] [--force]
+Usage: eden graft [name] [--force] [--skip <name>]
 
 Options:
   --list            Show available grafters
   --force           Apply without prompting (grafters see EDEN_GRAFT_FORCE=true)
+  --skip <name>     Leave one grafter out of a full run (repeatable)
 
 Examples:
   eden graft        Run all grafters

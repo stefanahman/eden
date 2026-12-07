@@ -107,3 +107,42 @@ EOF2
     [ "$status" -eq 0 ]
     [ "$(wc -l < "$MARKS/quiet" | tr -d ' ')" = "1" ]
 }
+
+@test "--skip leaves the named grafter out of a full run, and says so" {
+    fake_grafter a 0
+    fake_grafter brew 0
+    fake_grafter c 0
+    run "$EDEN_ROOT/bin/eden-graft" --skip brew
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Skipping: graft-brew" ]]
+    [ -f "$MARKS/a" ] && [ -f "$MARKS/c" ]
+    [ ! -f "$MARKS/brew" ]
+}
+
+@test "--skip needs a name and goes only with a full run" {
+    fake_grafter a 0
+    run "$EDEN_ROOT/bin/eden-graft" --skip
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "--skip needs a grafter name" ]]
+    run "$EDEN_ROOT/bin/eden-graft" a --skip a
+    [ "$status" -eq 1 ]
+    [ ! -f "$MARKS/a" ]
+}
+
+@test "--skip refuses a grafter it does not know, and runs none" {
+    fake_grafter a 0
+    fake_grafter brew 0
+    for name in bew graft-brew; do
+        run "$EDEN_ROOT/bin/eden-graft" --skip "$name"
+        [ "$status" -eq 1 ]
+        [[ "$output" =~ "Unknown grafter for --skip: $name" ]]
+        [ ! -f "$MARKS/a" ] && [ ! -f "$MARKS/brew" ]
+    done
+}
+
+@test "--skip goes with --list" {
+    fake_grafter a 0
+    run "$EDEN_ROOT/bin/eden-graft" --skip a --list
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "Available grafters" ]]
+}
