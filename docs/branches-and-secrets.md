@@ -246,8 +246,13 @@ From then on `eden graft` works out the branch list on every run: the
 shared branches for this platform, then each grown garden's branches,
 in the order `.eden-gardens` gives them. `~/.config/eden/branches` is not
 read while gardens are set up. A garden that gains a branch needs one
-edit to `.eden-gardens`, then `eden graft` on each machine — `eden
-update` fast-forwards the repo first.
+edit to `.eden-gardens`, then `eden update config` on each machine:
+it fast-forwards the repo's main and grafts. A repo on another branch,
+with uncommitted changes (a file git does not track counts), with local
+commits on main or no upstream for it, or whose remote cannot be
+fetched, is left alone and not grafted, and `eden update packages`
+leaves out its Brewfiles. App state written into a folder grafted whole
+belongs in `.gitignore`.
 
 ### Growing and switching
 

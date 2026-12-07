@@ -6,6 +6,7 @@
 #   eden graft          Run all grafters
 #   eden graft git      Run only graft-git
 #   eden graft --list   List available grafters
+#   eden graft --skip brew   Run all grafters but graft-brew (repeatable)
 set -e
 
 # Colors
@@ -138,6 +139,16 @@ run_all_grafters() {
     local grafters_dir
     grafters_dir=$(resolve_grafters_dir) || exit 1
 
+    # A name --skip does not know is refused, as an unknown grafter is.
+    local skip
+    for skip in "${SKIP[@]+"${SKIP[@]}"}"; do
+        if [ ! -f "$grafters_dir/graft-$skip" ]; then
+            err "Unknown grafter for --skip: $skip"
+            list_grafters
+            return 1
+        fi
+    done
+
     log "Running pluggable grafters..."
     echo ""
 
@@ -150,6 +161,12 @@ run_all_grafters() {
         [ -x "$grafter" ] || continue
 
         grafter_name=$(basename "$grafter")
+
+        if [[ " ${SKIP[*]-} " == *" ${grafter_name#graft-} "* ]]; then
+            log "Skipping: $grafter_name"
+            echo ""
+            continue
+        fi
 
         if ! check_grafter_compat "$grafter"; then
             failed+=("$grafter_name (incompatible API)")
@@ -190,28 +207,40 @@ main() {
     # --force reaches every grafter as EDEN_GRAFT_FORCE=true: apply
     # without prompting (for non-interactive runs). It may come before or
     # after a grafter name.
+    # --skip <name> leaves one grafter out of a full run: eden update
+    # config grafts without graft-brew, which eden update packages owns.
     local -a args=()
-    local arg
-    for arg in "$@"; do
-        if [[ "$arg" == "--force" ]]; then
-            export EDEN_GRAFT_FORCE=true
-        else
-            args+=("$arg")
-        fi
+    SKIP=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --force) export EDEN_GRAFT_FORCE=true ;;
+            --skip)
+                [[ -n "${2:-}" ]] || { err "--skip needs a grafter name"; exit 1; }
+                SKIP+=("$2")
+                shift
+                ;;
+            *) args+=("$1") ;;
+        esac
+        shift
     done
-    set -- "${args[@]}"
+    set -- "${args[@]+"${args[@]}"}"
+    if [[ ${#SKIP[@]} -gt 0 && -n "${1:-}" && "$1" != --list && "$1" != -l ]]; then
+        err "--skip goes with a full run, not with a grafter name"
+        exit 1
+    fi
 
     case "${1:-}" in
         --list|-l)
             list_grafters
             ;;
         --help|-h)
-            echo "Usage: eden graft [name] [--list] [--force]"
+            echo "Usage: eden graft [name] [--list] [--force] [--skip <name>]"
             echo ""
-            echo "  eden graft          Run all grafters"
-            echo "  eden graft git      Run only graft-git"
-            echo "  eden graft --list   List available grafters"
-            echo "  eden graft --force  Apply without prompting"
+            echo "  eden graft             Run all grafters"
+            echo "  eden graft git         Run only graft-git"
+            echo "  eden graft --list      List available grafters"
+            echo "  eden graft --force     Apply without prompting"
+            echo "  eden graft --skip brew Run all grafters but graft-brew"
             ;;
         "")
             log "Grafting branch configs into Eden..."

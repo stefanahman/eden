@@ -99,7 +99,10 @@ See [docs/grafters.md](docs/grafters.md) for strategies, patterns, and how to cr
 | `eden graft --list` | Show available grafters |
 | `eden install [pkg]` | Install platform packages or specific package (e.g., gcloud) |
 | `eden init [<repo>]` | First-run setup; with a repo that has `.eden-gardens`, grows its gardens and grafts |
-| `eden update` | Pull from git and re-apply symlinks; fast-forwards the gardens' repo |
+| `eden update` | `config`, `packages` and `claude` in turn; a failed part does not stop the next |
+| `eden update config` | The trunk to its track, re-planted; the gardens' repo to main; then `eden graft --skip brew` |
+| `eden update packages` | macOS: `brew update`, then `brew bundle` over the trunk's and every branch's Brewfile. Arch: what `pacman.txt` lists and is missing |
+| `eden update claude` | `claude update`, every marketplace, then each user plugin |
 | `eden branch` | Manage branches (add, list, remove, new; move with gardens) |
 | `eden garden` | Gardens grown here and the one in view (list, add, remove, use, new) |
 | `eden secrets` | Manage 1Password secrets across branches |
@@ -160,4 +163,4 @@ See [docs/branches-and-secrets.md](docs/branches-and-secrets.md).
 - No distros beyond Arch Linux
 - No OS beyond Arch Linux + macOS
 - No automated 1Password authentication
-- No implicit installation of trunk packages: `eden install` runs the lists when asked (branch Brewfiles are the exception: `graft-brew` applies them on macOS during `eden graft`)
+- No implicit installation of trunk packages: `eden install` and `eden update packages` (so bare `eden update` too) run the lists when asked. Branch Brewfiles are the exception: `graft-brew` applies them on macOS during `eden graft`, except in `eden update config`, which leaves them to `eden update packages`

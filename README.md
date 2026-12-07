@@ -49,7 +49,10 @@ branches into gardens, run `eden init <repo> --garden <name>` on each
 machine: [docs/branches-and-secrets.md](docs/branches-and-secrets.md).
 
 Day to day, `eden grow` plants and grafts in one step, and `eden update`
-pulls the latest eden and your branches repo.
+updates this machine in three parts you can also run alone: `eden
+update config` (eden and your branches repo, re-planted and grafted),
+`eden update packages` (Homebrew or pacman) and `eden update claude`
+(Claude Code and its plugins).
 
 ## Docs
 

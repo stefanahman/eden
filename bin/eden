@@ -93,11 +93,12 @@ HELP
             echo "Run all grafters, or a specific one"
             [[ "$full" ]] && cat <<'HELP'
 
-Usage: eden graft [name] [--force]
+Usage: eden graft [name] [--force] [--skip <name>]
 
 Options:
   --list            Show available grafters
   --force           Apply without prompting (grafters see EDEN_GRAFT_FORCE=true)
+  --skip <name>     Leave one grafter out of a full run (repeatable)
 
 Examples:
   eden graft        Run all grafters
@@ -106,13 +107,29 @@ Examples:
 HELP
             ;;
         update)
-            echo "Pull from git and re-apply configs"
+            echo "Update this machine: config, packages, claude"
             [[ "$full" ]] && cat <<'HELP'
 
-Usage: eden update
+Usage: eden update [config|packages|claude]
+       eden update [--check | --latest | --main | vX.Y.Z]
 
-Updates the trunk to its track, re-plants its packages, and fast-forwards
-the repo with your .eden-gardens when eden init set one up.
+Parts, each safe to run twice; bare eden update runs all three in order:
+  config            The trunk to its track and its packages re-planted, the
+                    repo with your .eden-gardens to main, then eden graft
+                    (every grafter but brew)
+  packages          macOS: brew update, then brew bundle over the trunk's
+                    and every branch's Brewfile. Arch: what pacman.txt lists
+                    and is missing
+  claude            claude update, then every marketplace and user plugin
+
+A part that fails is reported, the next one still runs, and eden update
+exits 1.
+
+Options (bare eden update only):
+  --check           Show the trunk's current and available ref; apply nothing
+  --latest          Follow the latest release, then update
+  --main            Follow main, then update
+  vX.Y.Z            Pin a release tag, then update
 HELP
             ;;
         uninstall)
