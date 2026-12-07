@@ -53,7 +53,7 @@ jobs:
         run: |
           umask ${{ matrix.umask }}
           bash --version | head -n 1
-          bats tests/bats/
+          bats --print-output-on-failure tests/bats/
 
       - name: Run the grafter scripts
         run: |
