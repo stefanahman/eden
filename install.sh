@@ -287,6 +287,6 @@ echo ""
 echo "Additional commands:"
 echo "  • eden help     - Show all available commands"
 echo "  • eden graft    - Integrate branch configurations"
-echo "  • eden update   - Update Eden and re-apply configs"
+echo "  • eden update   - Update this machine: config, packages, claude"
 echo ""
 
