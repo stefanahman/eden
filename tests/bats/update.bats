@@ -612,3 +612,28 @@ applies_main_with_track_file() {
     [ "$(cat "$XDG_CONFIG_HOME/eden/track")" = latest ]
     [ "$(git -C "$TRUNK" branch --show-current)" = main ]
 }
+
+@test "install.sh and get-eden.sh refuse the track flags and change nothing" {
+    for flag in --latest --main v0.1.0; do
+        run "$EDEN_ROOT/install.sh" "$flag"
+        [ "$status" -eq 1 ]
+        [[ "$output" =~ "eden follows main only" ]]
+        run "$EDEN_ROOT/get-eden.sh" "$flag"
+        [ "$status" -eq 1 ]
+        [[ "$output" =~ "eden follows main only" ]]
+    done
+    run "$EDEN_ROOT/get-eden.sh" --ref v0.1.0
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "eden follows main only" ]]
+    [ ! -e "$HOME/.local/bin/eden" ]
+    [ ! -e "$HOME/eden" ]
+    [ ! -e "$XDG_CONFIG_HOME/eden/track" ]
+}
+
+@test "install.sh --help says eden follows main and lists no track" {
+    run "$EDEN_ROOT/install.sh" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "eden follows main" ]]
+    [[ ! "$output" =~ "--latest" ]]
+    [[ ! "$output" =~ "--main" ]]
+}

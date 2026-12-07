@@ -4,11 +4,11 @@
 # Designed to be run via curl|bash:
 #   curl -fsSL https://raw.githubusercontent.com/stefanahman/eden/main/get-eden.sh | bash
 #
-# Or with overrides:
-#   curl -fsSL .../get-eden.sh | bash -s -- --target ~/code/eden --ref v0.1.0
+# Or into another directory:
+#   curl -fsSL .../get-eden.sh | bash -s -- --target ~/code/eden
 #
-# Clones Eden into the target directory, then invokes ./install.sh with the
-# chosen ref (default: latest release tag).
+# Clones Eden's main into the target directory, then runs ./install.sh.
+# eden follows main only.
 set -e
 
 GREEN='\033[0;32m'
@@ -22,15 +22,13 @@ warn() { echo -e "${YELLOW}⚠${NC} $1"; }
 
 REPO_URL="https://github.com/stefanahman/eden.git"
 TARGET="$HOME/eden"
-REF=""   # passed through to install.sh; empty = install.sh's default (latest)
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) TARGET="$2"; shift 2 ;;
-        --ref)    REF="$2"; shift 2 ;;
-        --main)   REF="--main"; shift ;;
-        --latest) REF="--latest"; shift ;;
-        v[0-9]*)  REF="$1"; shift ;;
+        --ref|--main|--latest|v[0-9]*)
+            err "eden follows main only: the release tracks are gone, and $1 with them"
+            ;;
         -h|--help)
             sed -n '2,11p' "$0" | sed -E 's/^# ?//'
             exit 0
@@ -51,12 +49,8 @@ if [ -e "$TARGET" ]; then
 fi
 
 log "Cloning Eden into $TARGET…"
-git clone --quiet "$REPO_URL" "$TARGET" || err "Clone failed."
+git clone --quiet --branch main "$REPO_URL" "$TARGET" || err "Clone failed."
 
 log "Running installer…"
 cd "$TARGET"
-if [ -n "$REF" ]; then
-    ./install.sh "$REF"
-else
-    ./install.sh
-fi
+./install.sh
