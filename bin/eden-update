@@ -1,68 +1,71 @@
 #!/bin/bash
-# Eden updater — Update Eden according to the configured track and re-deploy packages.
+# Eden updater — bring this machine up to date with what is merged, in three parts.
+#
+# Usage:
+#   eden update            config, packages and claude, in that order
+#   eden update config     The trunk to its track, its packages re-planted,
+#                          the gardens repo to main, then eden graft (all
+#                          grafters but brew)
+#   eden update packages   Platform packages: brew bundle over the trunk's
+#                          and every branch's Brewfile on macOS, pacman.txt
+#                          on Arch
+#   eden update claude     Claude Code, then its marketplaces and plugins
+#
+#   eden update --check    Show the trunk's current vs available ref; apply nothing
+#   eden update --latest   Follow the latest release, then update
+#   eden update --main     Follow main, then update
+#   eden update vX.Y.Z     Pin a release tag, then update
+#
+# A part that fails is reported and the next part still runs; eden update
+# then exits 1. Every part is safe to run twice.
 #
 # Track modes (stored in ~/.config/eden/track):
 #   latest    Follow release tags — checkout the newest vX.Y.Z (default)
 #   main      Follow main branch — git pull (maintainer/dev mode)
 #   vX.Y.Z    Pinned to a specific release — stay put until explicitly switched
-#
-# Usage:
-#   eden update            Update according to saved track
-#   eden update --check    Show current vs available without applying
-#   eden update --latest   Switch to following the latest release
-#   eden update --main     Switch to following main
-#   eden update vX.Y.Z     Switch to a specific release tag
 set -e
 
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
 BLUE='\033[0;34m'
+BOLD='\033[1m'
 NC='\033[0m'
 
 log()  { echo -e "${BLUE}→${NC} $1"; }
 ok()   { echo -e "${GREEN}✓${NC} $1"; }
 warn() { echo -e "${YELLOW}⚠${NC} $1"; }
+# err ends the run, before any part. fail is a part's own failure: each
+# part runs in a subshell or a process of its own, so it ends that part.
 err()  { echo -e "${RED}✗${NC} $1" >&2; exit 1; }
+fail() { echo -e "${RED}✗${NC} $1" >&2; exit 1; }
+part_header() { echo -e "\n${BOLD}eden update $1${NC}"; }
 
 EDEN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EDEN_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/eden"
 TRACK_FILE="$EDEN_CONFIG/track"
 
+# lib/branches.sh expands branch entries written as $EDEN_ROOT/...
+EDEN_ROOT="$EDEN_DIR"
+# shellcheck source=lib/branches.sh
+source "$EDEN_DIR/lib/branches.sh"
+# shellcheck source=lib/repo.sh
+source "$EDEN_DIR/lib/repo.sh"
+
 cd "$EDEN_DIR" || err "Failed to cd to Eden directory"
 
-# Parse args
-CHECK_ONLY=false
-SWITCH_TO=""
-for arg in "$@"; do
-    case "$arg" in
-        --check) CHECK_ONLY=true ;;
-        --latest) SWITCH_TO="latest" ;;
-        --main) SWITCH_TO="main" ;;
-        v[0-9]*) SWITCH_TO="$arg" ;;
-        -h|--help)
-            sed -n '2,14p' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
-            exit 0
-            ;;
-        *) err "Unknown arg: $arg" ;;
-    esac
-done
+# =============================================================================
+# The trunk's track
+# =============================================================================
 
-# Determine current track
-if [ -n "$SWITCH_TO" ]; then
-    TRACK="$SWITCH_TO"
-elif [ -f "$TRACK_FILE" ]; then
-    TRACK="$(tr -d '[:space:]' < "$TRACK_FILE")"
-else
-    TRACK="latest"
-fi
+# The ref the trunk is on now.
+current_ref() {
+    git describe --tags --exact-match HEAD 2>/dev/null \
+        || git rev-parse --abbrev-ref HEAD 2>/dev/null \
+        || echo "unknown"
+}
 
-# What ref are we currently on?
-CURRENT_REF=$(git describe --tags --exact-match HEAD 2>/dev/null \
-              || git rev-parse --abbrev-ref HEAD 2>/dev/null \
-              || echo "unknown")
-
-# What ref does the track resolve to?
+# The ref the track resolves to.
 resolve_target() {
     case "$TRACK" in
         main)
@@ -83,15 +86,359 @@ resolve_target() {
             echo "$TRACK"
             ;;
         *)
-            err "Unknown track: $TRACK"
+            fail "Unknown track: $TRACK"
             ;;
     esac
 }
 
-TARGET=$(resolve_target)
+# The track as it applies: latest with no release tag follows main, as
+# resolve_target says.
+effective_track() {
+    if [ "$TRACK" = latest ] && [ -z "$(git -C "$EDEN_DIR" tag -l 'v*')" ]; then
+        echo main
+    else
+        echo "$TRACK"
+    fi
+}
 
-# --check mode: report only
+# Prints why the trunk is not what its track names, as its remote has
+# it: uncommitted changes; for main, another branch, a remote it cannot
+# fetch, no upstream, or commits its remote lacks; for a release, no tag
+# or another tag than the one pinned. Exit 0 when it printed a reason.
+trunk_off_track() {
+    if [ -n "$(git -C "$EDEN_DIR" status --porcelain 2>/dev/null)" ]; then
+        echo "The trunk has uncommitted changes ($EDEN_DIR): commit or stash them first"
+        return 0
+    fi
+    local branch ahead tag
+    case "$(effective_track)" in
+        main)
+            branch="$(git -C "$EDEN_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)" || branch="a detached HEAD"
+            if [ "$branch" != main ]; then
+                echo "The trunk is on $branch, not main, its track"
+                return 0
+            fi
+            if ! git -C "$EDEN_DIR" fetch --quiet >/dev/null 2>&1; then
+                echo "Could not fetch the trunk ($EDEN_DIR): what main is there is unknown"
+                return 0
+            fi
+            if ! ahead="$(git -C "$EDEN_DIR" rev-list --count '@{upstream}..HEAD' 2>/dev/null)"; then
+                echo "The trunk has no upstream for main, so what main is there is unknown"
+                return 0
+            fi
+            if [ "$ahead" -gt 0 ]; then
+                echo "The trunk has $ahead local commit(s) on main that are not on its remote; push or drop them"
+                return 0
+            fi
+            ;;
+        *)
+            if ! tag="$(git -C "$EDEN_DIR" describe --tags --exact-match HEAD 2>/dev/null)"; then
+                echo "The trunk is at no release tag, as its track $TRACK wants"
+                return 0
+            fi
+            if [ "$TRACK" != latest ] && [ "$tag" != "$TRACK" ]; then
+                echo "The trunk is at $tag, not $TRACK, its track"
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
+# =============================================================================
+# eden update config
+# =============================================================================
+
+part_config() {
+    cd "$EDEN_DIR" || fail "Failed to cd to Eden directory"
+
+    local current target before after
+    current="$(current_ref)"
+    target="$(resolve_target)"
+
+    if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+        fail "The trunk has uncommitted changes ($EDEN_DIR): commit or stash them first"
+    fi
+
+    before="$(git rev-parse --short HEAD)"
+    case "$(effective_track)" in
+        main)
+            # A working branch, or a detached commit that is no release,
+            # stays where it is; a release tag moves to main.
+            local branch tag
+            if branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)"; then
+                [ "$branch" = main ] || fail "The trunk is on $branch, not main, its track; nothing applied"
+            elif tag="$(git describe --tags --exact-match HEAD 2>/dev/null)"; then
+                log "Switching the trunk from $tag to main"
+                git checkout --quiet main || fail "Could not check out main in $EDEN_DIR"
+            else
+                fail "The trunk is on a detached HEAD at no release tag, not main, its track; nothing applied"
+            fi
+            git rev-parse --quiet --verify '@{upstream}' >/dev/null 2>&1 \
+                || fail "The trunk has no upstream for main, so what main is there is unknown; nothing applied"
+            log "Pulling the trunk's main…"
+            git pull --ff-only --quiet || fail "Could not fast-forward the trunk's main"
+            ;;
+        latest|v*)
+            if [ "$current" != "$target" ]; then
+                log "Switching the trunk to $target"
+                git checkout --quiet "$target" || fail "Failed to checkout $target"
+            fi
+            ;;
+    esac
+    # The libraries as the trunk now has them, for the rest of this part.
+    # A release from before the parts has none that keeps to main: the
+    # ones already read stay then.
+    if grep -q eden_branches_repo_not_remote_main "$EDEN_DIR/lib/repo.sh" 2>/dev/null; then
+        # shellcheck source=lib/branches.sh
+        source "$EDEN_DIR/lib/branches.sh"
+        # shellcheck source=lib/repo.sh
+        source "$EDEN_DIR/lib/repo.sh"
+    fi
+    after="$(git rev-parse --short HEAD)"
+    if [ "$before" = "$after" ]; then
+        ok "Trunk already at $(current_ref) ($after)"
+    elif git merge-base --is-ancestor "$before" "$after" 2>/dev/null; then
+        ok "Trunk: $before → $after ($(git rev-list --count "$before..$after") new commit(s))"
+    else
+        ok "Trunk: $before → $after (now at $(current_ref))"
+    fi
+
+    local problem
+    if problem="$(trunk_off_track)"; then
+        fail "$problem; nothing applied"
+    fi
+
+    if [ -n "$SWITCH_TO" ]; then
+        mkdir -p "$EDEN_CONFIG"
+        echo "$TRACK" > "$TRACK_FILE"
+        ok "Saved track: $TRACK"
+    fi
+
+    local os
+    os="$(eden_platform)" || fail "Unsupported OS"
+    log "Re-planting packages/common and packages/${os}…"
+    stow -R -t "$HOME" -d packages common "$os" || fail "Failed to re-plant the trunk's packages"
+    ok "Re-planted"
+
+    # The repo with the gardens, when eden init pointed at one: only its
+    # main is pulled, and only main is grafted.
+    local pull_status=0 pull_message
+    pull_message="$(eden_branches_repo_pull)" || pull_status=$?
+    case "$pull_status" in
+        0|2) [ -z "$pull_message" ] || ok "$pull_message" ;;
+        *) fail "$pull_message; not grafted" ;;
+    esac
+
+    if eden_branch_list_exists; then
+        log "Grafting (all grafters but brew, which is eden update packages')…"
+        # A release from before the parts grafts brew too: its eden graft
+        # knows no --skip.
+        local -a graft_args=(--skip brew)
+        grep -q -- '--skip' "$EDEN_DIR/bin/eden-graft" 2>/dev/null || graft_args=()
+        "$EDEN_DIR/bin/eden-graft" "${graft_args[@]+"${graft_args[@]}"}" || fail "eden graft failed"
+    elif problem="$(eden_branches_repo_problem)"; then
+        fail "$problem"
+    else
+        ok "No branches set up: nothing to graft"
+    fi
+}
+
+# =============================================================================
+# eden update packages
+# =============================================================================
+
+# A file in ~/.eden/bin that is not a link is a copy someone installed
+# there (make install BIN=~/.eden/bin). It comes first on the launchers'
+# PATH, so it shadows the cask this part just upgraded.
+warn_shadowed_by_copies() {
+    local prefix copy name
+    prefix="$(brew --prefix 2>/dev/null)" || return 0
+    [ -n "$prefix" ] || return 0
+    for copy in "$HOME/.eden/bin"/*; do
+        if [ ! -f "$copy" ] || [ -L "$copy" ]; then
+            continue
+        fi
+        name="$(basename "$copy")"
+        if [ -x "$prefix/bin/$name" ]; then
+            # shellcheck disable=SC2088  # the ~ is for reading, not expanding
+            warn "~/.eden/bin/$name is a copy that shadows Homebrew's $name on the launchers' PATH: remove it to run the cask"
+        fi
+    done
+}
+
+packages_mac() {
+    command -v brew >/dev/null 2>&1 || fail "Homebrew not found: install it first"
+
+    log "brew update…"
+    brew update || fail "brew update failed"
+
+    # The trunk's Brewfile, then each branch's, as graft-brew finds them.
+    # A gardens repo that is not main has its Brewfiles left out.
+    local -a brewfiles=()
+    if [ -f "$EDEN_DIR/Brewfile" ]; then
+        brewfiles+=("$EDEN_DIR/Brewfile")
+    fi
+    local repo_problem=""
+    if repo_problem="$(eden_branches_repo_not_remote_main)"; then
+        echo -e "${RED}✗${NC} $repo_problem; its Brewfiles are left out" >&2
+    elif eden_branch_list_exists; then
+        local root
+        while IFS= read -r root; do
+            if [ -f "$root/Brewfile" ]; then
+                brewfiles+=("$root/Brewfile")
+            fi
+        done < <(eden_graft_roots)
+    fi
+
+    local -a failed=()
+    local file
+    for file in "${brewfiles[@]}"; do
+        log "brew bundle --file=$file"
+        if HOMEBREW_NO_AUTO_UPDATE=1 brew bundle --upgrade --file="$file"; then
+            ok "$file"
+        else
+            failed+=("$file")
+        fi
+    done
+    [ "${#brewfiles[@]}" -gt 0 ] || warn "No Brewfile found"
+
+    warn_shadowed_by_copies
+
+    [ "${#failed[@]}" -eq 0 ] || fail "brew bundle failed for: ${failed[*]}"
+    [ -z "$repo_problem" ] || exit 1
+}
+
+# pacman.txt's packages that are missing. System upgrades are Omarchy's
+# own update's: Arch has no partial upgrades, so this installs, it does
+# not upgrade. No --noconfirm: yay and pacman ask in a terminal, and
+# without one they fail and the part says so.
+packages_arch() {
+    [ -f "$EDEN_DIR/pacman.txt" ] || fail "pacman.txt not found in $EDEN_DIR"
+    local -a packages=()
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%%#*}"
+        line="${line//[[:space:]]/}"
+        [ -n "$line" ] && packages+=("$line")
+    done < "$EDEN_DIR/pacman.txt"
+    [ "${#packages[@]}" -gt 0 ] || { ok "pacman.txt lists no packages"; return 0; }
+
+    if command -v yay >/dev/null 2>&1; then
+        log "yay -S --needed (${#packages[@]} packages from pacman.txt)…"
+        yay -S --needed "${packages[@]}" || fail "yay failed"
+    elif command -v pacman >/dev/null 2>&1; then
+        log "pacman -S --needed (${#packages[@]} packages from pacman.txt; AUR packages need yay)…"
+        sudo pacman -S --needed "${packages[@]}" || fail "pacman failed"
+    else
+        fail "Neither yay nor pacman found"
+    fi
+    ok "pacman.txt's packages are installed"
+}
+
+part_packages() {
+    local problem
+    if problem="$(trunk_off_track)"; then
+        fail "$problem; nothing installed"
+    fi
+    local os
+    os="$(eden_platform)" || fail "Unsupported OS"
+    case "$os" in
+        mac) packages_mac ;;
+        arch) packages_arch ;;
+        *) fail "No packages for platform $os" ;;
+    esac
+}
+
+# =============================================================================
+# eden update claude
+# =============================================================================
+
+part_claude() {
+    command -v claude >/dev/null 2>&1 || fail "Claude Code not found: eden install claude-code"
+
+    local before after
+    before="$(claude --version 2>/dev/null | sed -n 1p)"
+    log "claude update…"
+    claude update || fail "claude update failed"
+    after="$(claude --version 2>/dev/null | sed -n 1p)"
+    if [ "$before" = "$after" ]; then
+        ok "Claude Code already at $after"
+    else
+        ok "Claude Code: $before → $after"
+    fi
+
+    local -a failed=()
+    log "claude plugin marketplace update…"
+    claude plugin marketplace update || failed+=("marketplaces")
+
+    # The plugins installed for the user. Project and local ones belong to
+    # their repo; built-in ones come with Claude Code itself.
+    command -v jq >/dev/null 2>&1 || fail "jq not found: it reads the plugin list"
+    local list plugin
+    list="$(claude plugin list --json)" || fail "claude plugin list failed"
+    local -a plugins=()
+    while IFS= read -r plugin; do
+        [ -n "$plugin" ] && plugins+=("$plugin")
+    done < <(jq -r '.[] | select(.scope == "user") | .id | select(endswith("@builtin") | not)' <<<"$list")
+
+    # No -y: a plugin whose marketplace changed its install command is not
+    # updated unattended. In a terminal claude asks; without one (a
+    # hotkey, a pipe) the update fails and is reported, for a person to
+    # run by hand.
+    for plugin in "${plugins[@]}"; do
+        log "claude plugin update $plugin"
+        claude plugin update "$plugin" --scope user || failed+=("$plugin")
+    done
+    [ "${#plugins[@]}" -gt 0 ] || ok "No user plugins installed"
+    log "Running Claude Code sessions keep what they started with until they restart"
+
+    [ "${#failed[@]}" -eq 0 ] || fail "Not updated: ${failed[*]}"
+}
+
+# =============================================================================
+# Main
+# =============================================================================
+
+CHECK_ONLY=false
+SWITCH_TO=""
+PARTS=()
+
+case "${1:-}" in
+    config|packages|claude)
+        PARTS=("$1")
+        shift
+        [ $# -eq 0 ] || err "eden update ${PARTS[0]} takes no arguments"
+        ;;
+    *)
+        for arg in "$@"; do
+            case "$arg" in
+                --check) CHECK_ONLY=true ;;
+                --latest) SWITCH_TO="latest" ;;
+                --main) SWITCH_TO="main" ;;
+                v[0-9]*) SWITCH_TO="$arg" ;;
+                -h|--help)
+                    sed -n '2,25p' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
+                    exit 0
+                    ;;
+                *) err "Unknown arg: $arg (eden update --help)" ;;
+            esac
+        done
+        PARTS=(config packages claude)
+        ;;
+esac
+
+if [ -n "$SWITCH_TO" ]; then
+    TRACK="$SWITCH_TO"
+elif [ -f "$TRACK_FILE" ]; then
+    TRACK="$(tr -d '[:space:]' < "$TRACK_FILE")"
+else
+    TRACK="latest"
+fi
+
 if $CHECK_ONLY; then
+    CURRENT_REF="$(current_ref)"
+    TARGET="$(resolve_target)" || exit 1
     echo "Track:    $TRACK"
     echo "Current:  $CURRENT_REF"
     echo "Target:   $TARGET"
@@ -103,58 +450,39 @@ if $CHECK_ONLY; then
     exit 0
 fi
 
-# Refuse on a dirty tree
-if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-    err "Uncommitted changes detected — commit or stash before updating."
+# A part run by bare eden update after config, in a process of its own.
+if [ -n "${EDEN_UPDATE_PART:-}" ]; then
+    "part_${PARTS[0]}"
+    exit 0
 fi
 
-# Apply the update
-case "$TRACK" in
-    main)
-        log "Pulling latest changes on main…"
-        git checkout --quiet main 2>/dev/null || true
-        git pull --ff-only || err "git pull failed"
-        ;;
-    latest|v*)
-        if [ "$CURRENT_REF" = "$TARGET" ]; then
-            ok "Already on $TARGET"
-        else
-            log "Switching to $TARGET"
-            git checkout --quiet "$TARGET" || err "Failed to checkout $TARGET"
-        fi
-        ;;
-esac
+# Each part runs in a subshell of its own, so a part that fails ends
+# there and the next one still runs. After config, the parts run from
+# the trunk config just pulled, in a new process of the script: this one
+# was read before the pull.
+failed_parts=()
+for part in "${PARTS[@]}"; do
+    part_header "$part"
+    # Not "( … ) || rc=$?": a subshell on the left of || runs with set -e
+    # ignored, and a part would carry on past a failed command.
+    set +e
+    # A trunk pinned to a release from before the parts has a script
+    # that knows none: this one runs the part then.
+    if [ "$part" = config ] || [ "${#PARTS[@]}" -eq 1 ] \
+        || ! grep -q EDEN_UPDATE_PART "$EDEN_DIR/bin/eden-update" 2>/dev/null; then
+        ( set -e; "part_$part" )
+    else
+        EDEN_UPDATE_PART=1 "$EDEN_DIR/bin/eden-update" "$part"
+    fi
+    rc=$?
+    set -e
+    [ "$rc" -eq 0 ] || failed_parts+=("$part")
+done
 
-# Persist track change if --latest/--main/vX.Y.Z was passed
-if [ -n "$SWITCH_TO" ]; then
-    echo "$TRACK" > "$TRACK_FILE"
-    ok "Saved track: $TRACK"
+echo ""
+if [ "${#failed_parts[@]}" -eq 0 ]; then
+    ok "eden update ${PARTS[*]}: done"
+else
+    echo -e "${RED}✗${NC} eden update: failed: ${failed_parts[*]}" >&2
+    exit 1
 fi
-
-# Re-deploy packages
-OS=""
-case "$(uname -s)" in
-    Linux*) OS="arch" ;;
-    Darwin*) OS="mac" ;;
-    *) err "Unsupported OS" ;;
-esac
-
-log "Re-deploying packages…"
-stow -R -t "$HOME" -d packages common "$OS" || err "Failed to re-stow packages"
-
-# The repo with the gardens, when eden init pointed at one: its branches
-# change there, and eden graft picks the changes up.
-EDEN_ROOT="$EDEN_DIR"
-# shellcheck source=lib/branches.sh
-source "$EDEN_DIR/lib/branches.sh"
-# shellcheck source=lib/repo.sh
-source "$EDEN_DIR/lib/repo.sh"
-pull_status=0
-pull_message="$(eden_branches_repo_pull)" || pull_status=$?
-case "$pull_status" in
-    0) [ -z "$pull_message" ] || ok "$pull_message" ;;
-    2) ok "$pull_message"; log "Run 'eden graft' to graft what changed" ;;
-    *) warn "$pull_message" ;;
-esac
-
-ok "Eden updated successfully"
