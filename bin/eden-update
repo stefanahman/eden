@@ -3,7 +3,7 @@
 #
 # Usage:
 #   eden update            config, packages and claude, in that order
-#   eden update config     The trunk to its track, its packages re-planted,
+#   eden update config     The trunk's main pulled, its packages re-planted,
 #                          the gardens repo to main, then eden graft (all
 #                          grafters but brew)
 #   eden update packages   Platform packages: brew bundle over the trunk's
@@ -11,18 +11,17 @@
 #                          on Arch
 #   eden update claude     Claude Code, then its marketplaces and plugins
 #
-#   eden update --check    Show the trunk's current vs available ref; apply nothing
-#   eden update --latest   Follow the latest release, then update
-#   eden update --main     Follow main, then update
-#   eden update vX.Y.Z     Pin a release tag, then update
+#   eden update --check    Show how far the trunk is behind its remote's main;
+#                          apply nothing
+#
+# eden follows main only. A trunk that is not on main, such as one checked
+# out at a commit by hand to hold it back, is refused and left where it
+# is: git -C <trunk> checkout main follows main again. The hold needs a
+# checkout whose eden update --help has this paragraph: an older one runs
+# its own eden update, which moves the trunk to the newest release tag.
 #
 # A part that fails is reported and the next part still runs; eden update
 # then exits 1. Every part is safe to run twice.
-#
-# Track modes (stored in ~/.config/eden/track):
-#   latest    Follow release tags — checkout the newest vX.Y.Z (default)
-#   main      Follow main branch — git pull (maintainer/dev mode)
-#   vX.Y.Z    Pinned to a specific release — stay put until explicitly switched
 set -e
 
 GREEN='\033[0;32m'
@@ -39,10 +38,22 @@ warn() { echo -e "${YELLOW}⚠${NC} $1"; }
 # part runs in a subshell or a process of its own, so it ends that part.
 err()  { echo -e "${RED}✗${NC} $1" >&2; exit 1; }
 fail() { echo -e "${RED}✗${NC} $1" >&2; exit 1; }
+# A part's refusal of a trunk that is not main: the reason, what was left
+# undone, and for a clean trunk held at a tag or a commit, how to follow
+# main again.
+refuse() {
+    echo -e "${RED}✗${NC} $1; $2" >&2
+    if [ -z "$(git -C "$EDEN_DIR" status --porcelain 2>/dev/null)" ] \
+        && ! git -C "$EDEN_DIR" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
+        echo "  To follow main again: git -C $EDEN_DIR checkout main" >&2
+    fi
+    exit 1
+}
 part_header() { echo -e "\n${BOLD}eden update $1${NC}"; }
 
 EDEN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EDEN_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/eden"
+# Written by eden before it followed main only; removed when found.
 TRACK_FILE="$EDEN_CONFIG/track"
 
 # lib/branches.sh expands branch entries written as $EDEN_ROOT/...
@@ -55,93 +66,54 @@ source "$EDEN_DIR/lib/repo.sh"
 cd "$EDEN_DIR" || err "Failed to cd to Eden directory"
 
 # =============================================================================
-# The trunk's track
+# The trunk: main only
 # =============================================================================
 
-# The ref the trunk is on now.
+# Where the trunk is now: its branch, else its tag, else its commit.
 current_ref() {
-    git describe --tags --exact-match HEAD 2>/dev/null \
-        || git rev-parse --abbrev-ref HEAD 2>/dev/null \
+    git symbolic-ref --quiet --short HEAD 2>/dev/null \
+        || git describe --tags --exact-match HEAD 2>/dev/null \
+        || git rev-parse --short HEAD 2>/dev/null \
         || echo "unknown"
 }
 
-# The ref the track resolves to.
-resolve_target() {
-    case "$TRACK" in
-        main)
-            echo "main"
-            ;;
-        latest)
-            git fetch --tags --quiet 2>/dev/null || true
-            local latest
-            latest=$(git tag -l 'v*' --sort=-version:refname 2>/dev/null | head -n 1)
-            if [ -z "$latest" ]; then
-                echo "main"
-            else
-                echo "$latest"
-            fi
-            ;;
-        v*)
-            git fetch --tags --quiet 2>/dev/null || true
-            echo "$TRACK"
-            ;;
-        *)
-            fail "Unknown track: $TRACK"
-            ;;
-    esac
-}
-
-# The track as it applies: latest with no release tag follows main, as
-# resolve_target says.
-effective_track() {
-    if [ "$TRACK" = latest ] && [ -z "$(git -C "$EDEN_DIR" tag -l 'v*')" ]; then
-        echo main
-    else
-        echo "$TRACK"
-    fi
-}
-
-# Prints why the trunk is not what its track names, as its remote has
-# it: uncommitted changes; for main, another branch, a remote it cannot
-# fetch, no upstream, or commits its remote lacks; for a release, no tag
-# or another tag than the one pinned. Exit 0 when it printed a reason.
-trunk_off_track() {
+# Prints why the trunk is not on main, read without a fetch: uncommitted
+# changes, another branch, a tag, a detached HEAD. Exit 0 when it printed
+# a reason.
+trunk_off_main() {
     if [ -n "$(git -C "$EDEN_DIR" status --porcelain 2>/dev/null)" ]; then
         echo "The trunk has uncommitted changes ($EDEN_DIR): commit or stash them first"
         return 0
     fi
-    local branch ahead tag
-    case "$(effective_track)" in
-        main)
-            branch="$(git -C "$EDEN_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)" || branch="a detached HEAD"
-            if [ "$branch" != main ]; then
-                echo "The trunk is on $branch, not main, its track"
-                return 0
-            fi
-            if ! git -C "$EDEN_DIR" fetch --quiet >/dev/null 2>&1; then
-                echo "Could not fetch the trunk ($EDEN_DIR): what main is there is unknown"
-                return 0
-            fi
-            if ! ahead="$(git -C "$EDEN_DIR" rev-list --count '@{upstream}..HEAD' 2>/dev/null)"; then
-                echo "The trunk has no upstream for main, so what main is there is unknown"
-                return 0
-            fi
-            if [ "$ahead" -gt 0 ]; then
-                echo "The trunk has $ahead local commit(s) on main that are not on its remote; push or drop them"
-                return 0
-            fi
-            ;;
-        *)
-            if ! tag="$(git -C "$EDEN_DIR" describe --tags --exact-match HEAD 2>/dev/null)"; then
-                echo "The trunk is at no release tag, as its track $TRACK wants"
-                return 0
-            fi
-            if [ "$TRACK" != latest ] && [ "$tag" != "$TRACK" ]; then
-                echo "The trunk is at $tag, not $TRACK, its track"
-                return 0
-            fi
-            ;;
-    esac
+    local branch tag
+    if branch="$(git -C "$EDEN_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null)"; then
+        [ "$branch" = main ] && return 1
+        echo "The trunk is on $branch, not main"
+    elif tag="$(git -C "$EDEN_DIR" describe --tags --exact-match HEAD 2>/dev/null)"; then
+        echo "The trunk is at $tag, not main"
+    else
+        echo "The trunk is on a detached HEAD, not main"
+    fi
+    return 0
+}
+
+# trunk_off_main, and also, after a fetch: a remote it cannot fetch, no
+# upstream, or commits its remote lacks. Exit 0 when it printed a reason.
+trunk_not_remote_main() {
+    trunk_off_main && return 0
+    local ahead
+    if ! git -C "$EDEN_DIR" fetch --quiet >/dev/null 2>&1; then
+        echo "Could not fetch the trunk ($EDEN_DIR): what main is there is unknown"
+        return 0
+    fi
+    if ! ahead="$(git -C "$EDEN_DIR" rev-list --count '@{upstream}..HEAD' 2>/dev/null)"; then
+        echo "The trunk has no upstream for main, so what main is there is unknown"
+        return 0
+    fi
+    if [ "$ahead" -gt 0 ]; then
+        echo "The trunk has $ahead local commit(s) on main that are not on its remote; push or drop them"
+        return 0
+    fi
     return 1
 }
 
@@ -152,67 +124,30 @@ trunk_off_track() {
 part_config() {
     cd "$EDEN_DIR" || fail "Failed to cd to Eden directory"
 
-    local current target before after
-    current="$(current_ref)"
-    target="$(resolve_target)"
-
-    if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-        fail "The trunk has uncommitted changes ($EDEN_DIR): commit or stash them first"
+    # Not on main is refused before the pull, so the trunk stays where it is.
+    local problem before after
+    if problem="$(trunk_off_main)"; then
+        refuse "$problem" "nothing applied"
     fi
-
+    git rev-parse --quiet --verify '@{upstream}' >/dev/null 2>&1 \
+        || fail "The trunk has no upstream for main, so what main is there is unknown; nothing applied"
     before="$(git rev-parse --short HEAD)"
-    case "$(effective_track)" in
-        main)
-            # A working branch, or a detached commit that is no release,
-            # stays where it is; a release tag moves to main.
-            local branch tag
-            if branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)"; then
-                [ "$branch" = main ] || fail "The trunk is on $branch, not main, its track; nothing applied"
-            elif tag="$(git describe --tags --exact-match HEAD 2>/dev/null)"; then
-                log "Switching the trunk from $tag to main"
-                git checkout --quiet main || fail "Could not check out main in $EDEN_DIR"
-            else
-                fail "The trunk is on a detached HEAD at no release tag, not main, its track; nothing applied"
-            fi
-            git rev-parse --quiet --verify '@{upstream}' >/dev/null 2>&1 \
-                || fail "The trunk has no upstream for main, so what main is there is unknown; nothing applied"
-            log "Pulling the trunk's main…"
-            git pull --ff-only --quiet || fail "Could not fast-forward the trunk's main"
-            ;;
-        latest|v*)
-            if [ "$current" != "$target" ]; then
-                log "Switching the trunk to $target"
-                git checkout --quiet "$target" || fail "Failed to checkout $target"
-            fi
-            ;;
-    esac
+    log "Pulling the trunk's main…"
+    git pull --ff-only --quiet || fail "Could not fast-forward the trunk's main"
     # The libraries as the trunk now has them, for the rest of this part.
-    # A release from before the parts has none that keeps to main: the
-    # ones already read stay then.
-    if grep -q eden_branches_repo_not_remote_main "$EDEN_DIR/lib/repo.sh" 2>/dev/null; then
-        # shellcheck source=lib/branches.sh
-        source "$EDEN_DIR/lib/branches.sh"
-        # shellcheck source=lib/repo.sh
-        source "$EDEN_DIR/lib/repo.sh"
-    fi
+    # shellcheck source=lib/branches.sh
+    source "$EDEN_DIR/lib/branches.sh"
+    # shellcheck source=lib/repo.sh
+    source "$EDEN_DIR/lib/repo.sh"
     after="$(git rev-parse --short HEAD)"
     if [ "$before" = "$after" ]; then
-        ok "Trunk already at $(current_ref) ($after)"
-    elif git merge-base --is-ancestor "$before" "$after" 2>/dev/null; then
-        ok "Trunk: $before → $after ($(git rev-list --count "$before..$after") new commit(s))"
+        ok "Trunk already at main ($after)"
     else
-        ok "Trunk: $before → $after (now at $(current_ref))"
+        ok "Trunk: $before → $after ($(git rev-list --count "$before..$after") new commit(s))"
     fi
 
-    local problem
-    if problem="$(trunk_off_track)"; then
-        fail "$problem; nothing applied"
-    fi
-
-    if [ -n "$SWITCH_TO" ]; then
-        mkdir -p "$EDEN_CONFIG"
-        echo "$TRACK" > "$TRACK_FILE"
-        ok "Saved track: $TRACK"
+    if problem="$(trunk_not_remote_main)"; then
+        refuse "$problem" "nothing applied"
     fi
 
     local os
@@ -232,11 +167,7 @@ part_config() {
 
     if eden_branch_list_exists; then
         log "Grafting (all grafters but brew, which is eden update packages')…"
-        # A release from before the parts grafts brew too: its eden graft
-        # knows no --skip.
-        local -a graft_args=(--skip brew)
-        grep -q -- '--skip' "$EDEN_DIR/bin/eden-graft" 2>/dev/null || graft_args=()
-        "$EDEN_DIR/bin/eden-graft" "${graft_args[@]+"${graft_args[@]}"}" || fail "eden graft failed"
+        "$EDEN_DIR/bin/eden-graft" --skip brew || fail "eden graft failed"
     elif problem="$(eden_branches_repo_problem)"; then
         fail "$problem"
     else
@@ -338,8 +269,8 @@ packages_arch() {
 
 part_packages() {
     local problem
-    if problem="$(trunk_off_track)"; then
-        fail "$problem; nothing installed"
+    if problem="$(trunk_not_remote_main)"; then
+        refuse "$problem" "nothing installed"
     fi
     local os
     os="$(eden_platform)" || fail "Unsupported OS"
@@ -401,7 +332,6 @@ part_claude() {
 # =============================================================================
 
 CHECK_ONLY=false
-SWITCH_TO=""
 PARTS=()
 
 case "${1:-}" in
@@ -414,11 +344,12 @@ case "${1:-}" in
         for arg in "$@"; do
             case "$arg" in
                 --check) CHECK_ONLY=true ;;
-                --latest) SWITCH_TO="latest" ;;
-                --main) SWITCH_TO="main" ;;
-                v[0-9]*) SWITCH_TO="$arg" ;;
+                --latest|--main|v[0-9]*)
+                    err "eden follows main only: the release tracks are gone, and $arg with them; nothing applied. Run eden update"
+                    ;;
                 -h|--help)
-                    sed -n '2,25p' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
+                    # The header comment: line 2 up to set -e.
+                    awk 'NR > 1 && /^set -e/ { exit } NR > 1' "${BASH_SOURCE[0]}" | sed -E 's/^# ?//'
                     exit 0
                     ;;
                 *) err "Unknown arg: $arg (eden update --help)" ;;
@@ -428,26 +359,29 @@ case "${1:-}" in
         ;;
 esac
 
-if [ -n "$SWITCH_TO" ]; then
-    TRACK="$SWITCH_TO"
-elif [ -f "$TRACK_FILE" ]; then
-    TRACK="$(tr -d '[:space:]' < "$TRACK_FILE")"
-else
-    TRACK="latest"
-fi
-
 if $CHECK_ONLY; then
-    CURRENT_REF="$(current_ref)"
-    TARGET="$(resolve_target)" || exit 1
-    echo "Track:    $TRACK"
-    echo "Current:  $CURRENT_REF"
-    echo "Target:   $TARGET"
-    if [ "$CURRENT_REF" = "$TARGET" ]; then
-        ok "Up to date"
+    git fetch --quiet 2>/dev/null || warn "Could not fetch the trunk: its remote's main as last fetched"
+    echo "Current:  $(current_ref) ($(git rev-parse --short HEAD))"
+    if remote="$(git rev-parse --short --verify --quiet 'main@{upstream}' 2>/dev/null)"; then
+        echo "Main:     $remote"
+        behind="$(git rev-list --count 'HEAD..main@{upstream}')"
+        if [ "$behind" -eq 0 ]; then
+            ok "Up to date"
+        else
+            warn "Update available: $behind commit(s) behind main"
+        fi
     else
-        warn "Update available: $CURRENT_REF → $TARGET"
+        warn "The trunk's main has no upstream: nothing to compare"
+    fi
+    if problem="$(trunk_not_remote_main)"; then
+        warn "$problem; eden update would refuse"
     fi
     exit 0
+fi
+
+if [ -f "$TRACK_FILE" ]; then
+    rm -f "$TRACK_FILE"
+    ok "Removed $TRACK_FILE: eden follows main only"
 fi
 
 # A part run by bare eden update after config, in a process of its own.
@@ -466,10 +400,7 @@ for part in "${PARTS[@]}"; do
     # Not "( … ) || rc=$?": a subshell on the left of || runs with set -e
     # ignored, and a part would carry on past a failed command.
     set +e
-    # A trunk pinned to a release from before the parts has a script
-    # that knows none: this one runs the part then.
-    if [ "$part" = config ] || [ "${#PARTS[@]}" -eq 1 ] \
-        || ! grep -q EDEN_UPDATE_PART "$EDEN_DIR/bin/eden-update" 2>/dev/null; then
+    if [ "$part" = config ] || [ "${#PARTS[@]}" -eq 1 ]; then
         ( set -e; "part_$part" )
     else
         EDEN_UPDATE_PART=1 "$EDEN_DIR/bin/eden-update" "$part"

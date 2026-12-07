@@ -58,7 +58,7 @@ check_grafter_compat() {
     declared=$(get_grafter_api "$grafter")
     if [[ "$declared" != "$EDEN_GRAFTER_API_CURRENT" ]]; then
         err "$(basename "$grafter") declares API v$declared; runner is v$EDEN_GRAFTER_API_CURRENT"
-        err "Update the grafter or pin Eden to a compatible version."
+        err "Update the grafter, or check out a commit of Eden whose runner is v$declared."
         return 1
     fi
 }
