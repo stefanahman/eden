@@ -38,7 +38,6 @@ EOF
     git clone -q --bare "$src" "$BATS_TEST_TMPDIR/trunk.git"
     TRUNK="$BATS_TEST_TMPDIR/trunk"
     git clone -q "$BATS_TEST_TMPDIR/trunk.git" "$TRUNK"
-    echo main > "$XDG_CONFIG_HOME/eden/track"
     : > "$XDG_CONFIG_HOME/eden/branches"
 
     # The stubs.
@@ -284,7 +283,8 @@ EOF
 
 # eden update -------------------------------------------------------------------
 
-@test "bare eden update runs config, packages and claude in that order" {
+@test "bare eden update runs config, packages and claude in that order, and removes a track file" {
+    echo latest > "$XDG_CONFIG_HOME/eden/track"
     update
     [ "$status" -eq 0 ]
     local graft brew claude
@@ -293,6 +293,7 @@ EOF
     claude=$(grep -n '^claude update' "$CALLS" | head -n 1 | cut -d: -f1)
     [ "$graft" -lt "$brew" ] && [ "$brew" -lt "$claude" ]
     [[ "$output" =~ "eden update config packages claude: done" ]]
+    [ ! -e "$XDG_CONFIG_HOME/eden/track" ]
 }
 
 @test "a failed part is reported, the next part still runs, and eden update exits 1" {
@@ -313,22 +314,22 @@ EOF
     [ ! -s "$CALLS" ]
 }
 
-@test "--check reports the trunk and applies nothing" {
+@test "--check reports the trunk against its remote's main and applies nothing" {
+    trunk_commit "feat: more"
+    local before
+    before="$(git -C "$TRUNK" rev-parse HEAD)"
     update --check
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "Track:    main" ]]
+    [[ "$output" =~ "1 commit(s) behind" ]]
+    [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$before" ]
     [ ! -s "$CALLS" ]
-}
-
-@test "--latest switches the track and runs all three parts" {
-    git -C "$BATS_TEST_TMPDIR/trunk-src" tag v0.1.0
-    git -C "$BATS_TEST_TMPDIR/trunk-src" push -q "$BATS_TEST_TMPDIR/trunk.git" v0.1.0
-    update --latest
+    git -C "$TRUNK" commit -q --allow-empty -m unpushed
+    git -C "$TRUNK" tag v0.9.0
+    update --check
     [ "$status" -eq 0 ]
-    [ "$(cat "$XDG_CONFIG_HOME/eden/track")" = latest ]
-    [ "$(git -C "$TRUNK" describe --tags --exact-match HEAD)" = v0.1.0 ]
-    called "yay -S --needed git jq"
-    called "claude update"
+    [[ "$output" =~ "Current:  main (" ]]
+    [[ "$output" =~ "1 local commit(s) on main that are not on its remote" ]]
+    [[ "$output" =~ "eden update would refuse" ]]
 }
 
 @test "eden update --help lists the three parts" {
@@ -338,6 +339,12 @@ EOF
     [[ "$output" =~ "  config  " ]]
     [[ "$output" =~ "  packages  " ]]
     [[ "$output" =~ "  claude  " ]]
+    [[ "$output" =~ "eden follows main" ]]
+    [[ ! "$output" =~ "--latest" ]]
+    run "$EDEN_ROOT/bin/eden-update" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "eden follows main only" ]]
+    [[ ! "$output" =~ "set -e" ]]
 }
 
 # Only main is applied ----------------------------------------------------------
@@ -433,71 +440,6 @@ EOF
     [[ "$output" =~ "$HOME/gardens is current, new lib" ]]
 }
 
-# A release v0.1.0 from before the parts, with main past it: its eden
-# update knows flags only, its eden graft knows no --skip, and its
-# gardens pull has no main-only check.
-old_release() {
-    local src="$BATS_TEST_TMPDIR/trunk-src"
-    mkdir -p "$BATS_TEST_TMPDIR/new"
-    cp "$src/bin/eden-update" "$src/bin/eden-graft" "$src/lib/repo.sh" "$BATS_TEST_TMPDIR/new/"
-    cat > "$src/bin/eden-update" <<'OLD'
-#!/bin/bash
-for arg in "$@"; do
-    case "$arg" in --*|v[0-9]*) ;; *) echo "Unknown arg: $arg" >&2; exit 1 ;; esac
-done
-OLD
-    cat > "$src/bin/eden-graft" <<'OLD'
-#!/bin/bash
-echo "eden-graft $*" >> "$CALLS"
-[[ "${1:-}" == -* ]] && { echo "Unknown flag: $1" >&2; exit 1; }
-exit 0
-OLD
-    printf '%s\n' 'eden_branches_repo_pull() { echo "old pull"; return 0; }' > "$src/lib/repo.sh"
-    git -C "$src" commit -q -am "an old release"
-    git -C "$src" tag v0.1.0
-    cp "$BATS_TEST_TMPDIR/new/eden-update" "$BATS_TEST_TMPDIR/new/eden-graft" "$src/bin/"
-    cp "$BATS_TEST_TMPDIR/new/repo.sh" "$src/lib/"
-    git -C "$src" commit -q -am "the parts"
-    git -C "$src" push -q --tags "$BATS_TEST_TMPDIR/trunk.git" main
-}
-
-@test "pinning a release from before the parts still runs every part, its graft without --skip" {
-    gardens_repo
-    old_release
-    update v0.1.0
-    [ "$status" -eq 0 ]
-    [ "$(git -C "$TRUNK" describe --tags --exact-match HEAD)" = v0.1.0 ]
-    called "eden-graft "
-    called "yay -S --needed git jq"
-    called "claude update"
-}
-
-@test "pinning a release from before the parts still applies only main of the gardens" {
-    gardens_repo
-    git -C "$HOME/gardens" checkout -q -b work
-    old_release
-    update v0.1.0
-    [ "$status" -eq 1 ]
-    [[ "$output" =~ "$HOME/gardens is on work, not main" ]]
-    [[ "$output" =~ "eden update: failed: config"$ ]]
-    none '^eden-graft'
-    called "claude update"
-}
-
-@test "a move to an older ref says so, without counting new commits" {
-    local src="$BATS_TEST_TMPDIR/trunk-src"
-    git -C "$src" tag v0.1.0
-    git -C "$src" commit -q --allow-empty -m later
-    git -C "$src" push -q --tags "$BATS_TEST_TMPDIR/trunk.git" main
-    update config
-    [ "$status" -eq 0 ]
-    echo v0.1.0 > "$XDG_CONFIG_HOME/eden/track"
-    update config
-    [ "$status" -eq 0 ]
-    [[ "$output" =~ "Trunk: "[0-9a-f]+" → "[0-9a-f]+" (now at v0.1.0)" ]]
-    [[ ! "$output" =~ "0 new commit(s)" ]]
-}
-
 @test "a failing config inside eden update: the other parts still run" {
     echo dirt > "$TRUNK/dirt"
     update
@@ -523,7 +465,7 @@ OLD
     none '^eden-graft'
 }
 
-@test "packages refuses a trunk that is not at its track" {
+@test "packages refuses a trunk that is not on main" {
     git -C "$TRUNK" checkout -q -b work
     EDEN_PLATFORM=mac update packages
     [ "$status" -eq 1 ]
@@ -536,61 +478,11 @@ OLD
     none '^yay'
 }
 
-@test "track latest with no release tags follows main, as --check says" {
-    echo latest > "$XDG_CONFIG_HOME/eden/track"
-    trunk_commit "feat: more"
-    update config
-    [ "$status" -eq 0 ]
-    [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$(git -C "$BATS_TEST_TMPDIR/trunk.git" rev-parse main)" ]
-    update packages
-    [ "$status" -eq 0 ]
-    git -C "$TRUNK" checkout -q -b work
-    update config
-    [ "$status" -eq 1 ]
-    [ "$(git -C "$TRUNK" branch --show-current)" = work ]
-}
-
-@test "--main moves a trunk on a release tag to main" {
-    local src="$BATS_TEST_TMPDIR/trunk-src"
-    git -C "$src" tag v0.1.0
-    git -C "$src" push -q --tags "$BATS_TEST_TMPDIR/trunk.git" main
-    trunk_commit "feat: more"
-    git -C "$TRUNK" fetch -q --tags
-    git -C "$TRUNK" checkout -q v0.1.0
-    echo latest > "$XDG_CONFIG_HOME/eden/track"
-    update --main
-    [ "$status" -eq 0 ]
-    [ "$(git -C "$TRUNK" branch --show-current)" = main ]
-    [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$(git -C "$BATS_TEST_TMPDIR/trunk.git" rev-parse main)" ]
-    [ "$(cat "$XDG_CONFIG_HOME/eden/track")" = main ]
-}
-
-@test "packages refuses a trunk at another tag than the one pinned" {
-    local src="$BATS_TEST_TMPDIR/trunk-src"
-    git -C "$src" tag v0.1.0
-    git -C "$src" commit -q --allow-empty -m later
-    git -C "$src" tag v0.2.0
-    git -C "$src" push -q --tags "$BATS_TEST_TMPDIR/trunk.git" main
-    git -C "$TRUNK" fetch -q --tags
-    git -C "$TRUNK" checkout -q v0.2.0
-    echo v0.1.0 > "$XDG_CONFIG_HOME/eden/track"
-    update packages
-    [ "$status" -eq 1 ]
-    [[ "$output" =~ "The trunk is at v0.2.0, not v0.1.0, its track" ]]
-    git -C "$src" commit -q --allow-empty -m untagged
-    git -C "$src" push -q "$BATS_TEST_TMPDIR/trunk.git" main
-    git -C "$TRUNK" checkout -q main
-    git -C "$TRUNK" pull -q --ff-only
-    update packages
-    [ "$status" -eq 1 ]
-    [[ "$output" =~ "The trunk is at no release tag" ]]
-}
-
 @test "config leaves a trunk on a working branch where it is" {
     git -C "$TRUNK" checkout -q -b work
     update config
     [ "$status" -eq 1 ]
-    [[ "$output" =~ "The trunk is on work, not main, its track" ]]
+    [[ "$output" =~ "The trunk is on work, not main; nothing applied" ]]
     [ "$(git -C "$TRUNK" branch --show-current)" = work ]
     none '^stow'
 }
@@ -616,16 +508,22 @@ OLD
     [[ "$output" =~ "The trunk has no upstream for main" ]]
 }
 
-@test "config leaves a trunk on a detached commit that is no release where it is" {
+@test "config leaves a trunk on a detached commit where it is" {
     git -C "$TRUNK" checkout -q --detach
     git -C "$TRUNK" commit -q --allow-empty -m "local work"
     local work
     work="$(git -C "$TRUNK" rev-parse HEAD)"
     update config
     [ "$status" -eq 1 ]
-    [[ "$output" =~ "The trunk is on a detached HEAD at no release tag, not main, its track" ]]
+    [[ "$output" =~ "The trunk is on a detached HEAD, not main; nothing applied" ]]
+    [[ "$output" =~ "To follow main again: git -C $TRUNK checkout main" ]]
     [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$work" ]
     none '^stow'
+    echo dirt > "$TRUNK/dirt"
+    update config
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "uncommitted changes" ]]
+    [[ ! "$output" =~ "To follow main again" ]]
 }
 
 @test "config names a trunk main without upstream itself" {
@@ -634,4 +532,108 @@ OLD
     [ "$status" -eq 1 ]
     [[ "$output" =~ "The trunk has no upstream for main" ]]
     none '^stow'
+}
+
+# Main only ---------------------------------------------------------------------
+
+# A release tag v0.1.0 on the trunk's remote, with main one commit past it.
+release_behind_main() {
+    local src="$BATS_TEST_TMPDIR/trunk-src"
+    git -C "$src" tag v0.1.0
+    git -C "$src" commit -q --allow-empty -m "feat: past the release"
+    git -C "$src" push -q --tags "$BATS_TEST_TMPDIR/trunk.git" main
+}
+
+# eden update config with this track file applies main, then removes the file.
+applies_main_with_track_file() {
+    release_behind_main
+    echo "$1" > "$XDG_CONFIG_HOME/eden/track"
+    update config
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$TRUNK" branch --show-current)" = main ]
+    [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$(git -C "$BATS_TEST_TMPDIR/trunk.git" rev-parse main)" ]
+    [ ! -e "$XDG_CONFIG_HOME/eden/track" ]
+    [[ "$output" =~ "Removed $XDG_CONFIG_HOME/eden/track: eden follows main only" ]]
+    called "eden-graft --skip brew"
+}
+
+@test "a track file 'main' is removed and main applied" {
+    applies_main_with_track_file main
+}
+
+@test "a track file 'latest' is removed and main applied, not the newest tag" {
+    applies_main_with_track_file latest
+}
+
+@test "a track file naming a release is removed and main applied, not the release" {
+    applies_main_with_track_file v0.1.0
+}
+
+@test "a track file with an unknown track is removed and main applied" {
+    applies_main_with_track_file nonsense
+}
+
+@test "no track file: main applied, and nothing said about one" {
+    release_behind_main
+    update config
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$(git -C "$BATS_TEST_TMPDIR/trunk.git" rev-parse main)" ]
+    [[ ! "$output" =~ "track" ]]
+}
+
+@test "a trunk pinned at a tag by hand is refused and left at the tag" {
+    release_behind_main
+    git -C "$TRUNK" fetch -q --tags
+    git -C "$TRUNK" checkout -q v0.1.0
+    local pinned
+    pinned="$(git -C "$TRUNK" rev-parse HEAD)"
+    update config
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "The trunk is at v0.1.0, not main; nothing applied" ]]
+    [[ "$output" =~ "git -C $TRUNK checkout main" ]]
+    [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$pinned" ]
+    none '^(stow|eden-graft)'
+    EDEN_PLATFORM=mac update packages
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "The trunk is at v0.1.0, not main; nothing installed" ]]
+    none '^brew'
+    [ "$(git -C "$TRUNK" rev-parse HEAD)" = "$pinned" ]
+}
+
+@test "the track flags are refused: eden follows main only" {
+    release_behind_main
+    echo latest > "$XDG_CONFIG_HOME/eden/track"
+    for flag in --latest --main v0.1.0; do
+        update "$flag"
+        [ "$status" -eq 1 ]
+        [[ "$output" =~ "eden follows main only" ]]
+    done
+    [ ! -s "$CALLS" ]
+    [ "$(cat "$XDG_CONFIG_HOME/eden/track")" = latest ]
+    [ "$(git -C "$TRUNK" branch --show-current)" = main ]
+}
+
+@test "install.sh and get-eden.sh refuse the track flags and change nothing" {
+    for flag in --latest --main v0.1.0; do
+        run "$EDEN_ROOT/install.sh" "$flag"
+        [ "$status" -eq 1 ]
+        [[ "$output" =~ "eden follows main only" ]]
+        run "$EDEN_ROOT/get-eden.sh" "$flag"
+        [ "$status" -eq 1 ]
+        [[ "$output" =~ "eden follows main only" ]]
+    done
+    run "$EDEN_ROOT/get-eden.sh" --ref v0.1.0
+    [ "$status" -eq 1 ]
+    [[ "$output" =~ "eden follows main only" ]]
+    [ ! -e "$HOME/.local/bin/eden" ]
+    [ ! -e "$HOME/eden" ]
+    [ ! -e "$XDG_CONFIG_HOME/eden/track" ]
+}
+
+@test "install.sh --help says eden follows main and lists no track" {
+    run "$EDEN_ROOT/install.sh" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "eden follows main" ]]
+    [[ ! "$output" =~ "--latest" ]]
+    [[ ! "$output" =~ "--main" ]]
 }

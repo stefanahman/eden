@@ -111,10 +111,10 @@ HELP
             [[ "$full" ]] && cat <<'HELP'
 
 Usage: eden update [config|packages|claude]
-       eden update [--check | --latest | --main | vX.Y.Z]
+       eden update --check
 
 Parts, each safe to run twice; bare eden update runs all three in order:
-  config            The trunk to its track and its packages re-planted, the
+  config            The trunk's main pulled and its packages re-planted, the
                     repo with your .eden-gardens to main, then eden graft
                     (every grafter but brew)
   packages          macOS: brew update, then brew bundle over the trunk's
@@ -125,11 +125,15 @@ Parts, each safe to run twice; bare eden update runs all three in order:
 A part that fails is reported, the next one still runs, and eden update
 exits 1.
 
+eden follows main only. A trunk not on main, such as one checked out at a
+commit by hand to hold it back, is refused and left where it is;
+git -C <trunk> checkout main follows main again. The hold needs a
+checkout whose eden update --help has this paragraph: an older one runs
+its own eden update, which moves the trunk to the newest release tag.
+
 Options (bare eden update only):
-  --check           Show the trunk's current and available ref; apply nothing
-  --latest          Follow the latest release, then update
-  --main            Follow main, then update
-  vX.Y.Z            Pin a release tag, then update
+  --check           Show how far the trunk is behind its remote's main;
+                    apply nothing
 HELP
             ;;
         uninstall)
