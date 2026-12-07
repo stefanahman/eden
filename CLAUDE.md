@@ -12,8 +12,10 @@ Read `ARCHITECTURE.md` for full project context (layout, principles, CLI, branch
 ## 1Password / AFK Mode
 
 If a git command fails with `1Password: agent returned an error` (exit code 128),
-run `claude-afk` and retry the command. This switches to a standalone SSH key
-that doesn't require biometric auth.
+ask the user to run `claude-afk` in a terminal and start a new session. It
+switches new sessions to a standalone SSH key that doesn't require biometric
+auth. An agent does not run it: a sandbox refuses its write to
+`~/.local/state/claude`, and it turns commit signing off.
 
 ## Testing
 
