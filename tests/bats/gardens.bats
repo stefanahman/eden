@@ -486,14 +486,43 @@ clone_repo() {
     grep -qx '\[school\]' "$HOME/clone/.eden-gardens"
 }
 
-@test "pull leaves a diverged repo alone and says so" {
+@test "pull says when main has no upstream to fast-forward to" {
     clone_repo
-    git -C "$REPO" commit -q --allow-empty -m upstream
+    git -C "$HOME/clone" branch -q --unset-upstream
+    run pull
+    [ "$status" -eq 1 ]
+    [ "$output" = "$HOME/clone has no upstream for main, so what main is there is unknown" ]
+}
+
+@test "pull takes a local commit the remote merged since as no longer local" {
+    clone_repo
+    git -C "$HOME/clone" commit -q --allow-empty -m mine
+    git -C "$HOME/clone" push -q origin main:feat
+    git -C "$REPO" fetch -q "$HOME/origin.git" feat
+    git -C "$REPO" merge -q --no-ff -m "merge feat" FETCH_HEAD
     git -C "$REPO" push -q "$HOME/origin.git" main
+    run pull
+    [ "$status" -eq 2 ]
+    [[ "$output" == "$HOME/clone updated:"* ]]
+}
+
+@test "pull refuses main with local commits that its remote lacks" {
+    clone_repo
     git -C "$HOME/clone" commit -q --allow-empty -m local
     run pull
     [ "$status" -eq 1 ]
-    [[ "$output" == "Could not fast-forward $HOME/clone"* ]]
+    [ "$output" = "$HOME/clone has 1 local commit(s) on main that are not on its remote; push or drop them" ]
+}
+
+@test "pull leaves a repo on a working branch alone and names the branch" {
+    clone_repo
+    git -C "$REPO" commit -q --allow-empty -m upstream
+    git -C "$REPO" push -q "$HOME/origin.git" main
+    git -C "$HOME/clone" checkout -q -b work
+    run pull
+    [ "$status" -eq 1 ]
+    [ "$output" = "$HOME/clone is on work, not main; eden update applies only main" ]
+    [ "$(git -C "$HOME/clone" branch --show-current)" = work ]
 }
 
 # eden doctor -------------------------------------------------------------------
