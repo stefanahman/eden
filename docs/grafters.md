@@ -100,6 +100,7 @@ exist is skipped with a warning.
 
 **Grafters with project scope:**
 - `graft-claude` — symlinks `.claude/{rules,agents,commands,skills}` and top-level `settings.json`, `statusline.sh`, `CLAUDE.md`, `*.local.md` into target (`*.local.md` = Claude Code's per-project plugin-settings files; `settings.local.json` is never grafted because Claude Code writes to it)
+  - `settings.json` says what an agent may do, so for a branch in the gardens repo it is linked from a copy of that repo's `main` as its remote has it, never from the checkout. graft-claude unpacks `main@{upstream}`, as last fetched, with `git archive` into `${XDG_DATA_HOME:-~/.local/share}/eden/main/<commit>/` and links through `current`, which points at it. An edit in the checkout, committed or not, on `main` or a branch, changes nothing live; once it is merged, `eden update config` fetches and grafts it. What sits beside `settings.json` in that tree, such as hook scripts a setting finds through its own link, is `main`'s too. Without an upstream for `main`, the live link is left as it is and the graft says why. One that is only in the checkout is not linked, and once `main` drops it, its link is taken out. A branch from a plain branch list, with no gardens repo, is linked from the branch as before.
 - `graft-mcp` — adds the servers to Claude Code's local scope for the target repo
   (`claude mcp add-json -s local`, run in the repo). Local scope keeps them in Claude Code's state
   file (`~/.claude.json`, or under `CLAUDE_CONFIG_DIR`), not in the repo, so they

@@ -14,6 +14,8 @@
 #                     prints what happened. Exit 0 when it is up to date
 #                     (or there is none), 1 when it is not main or could
 #                     not be pulled, 2 when it was updated.
+#   eden_main_dir, eden_main_refresh   the copy of its main that live
+#                     settings come from (below).
 
 # Its checkout is what eden grafts from and installs Brewfiles from, so
 # only main as its remote has it is applied: a working branch,
@@ -74,4 +76,58 @@ eden_branches_repo_pull() {
     fi
     printf '%s updated: %s\n' "$repo" "$(git -C "$repo" log --oneline "$before..$after" | wc -l | tr -d ' ') new commit(s)"
     return 2
+}
+
+# The copy of main that live settings come from.
+#
+#   eden_main_dir      where the copies are kept
+#   eden_main_refresh  unpacks the gardens repo's main, as its remote had
+#                      it at the last fetch, and prints the copy's path
+#                      (<dir>/current); exit 1 with the reason on stderr
+#
+# Claude Code's settings.json says what an agent may do. Linked from the
+# checkout, an edit there would change it at once, before any review, so
+# graft-claude links it from this copy instead: a change goes live once
+# it is merged and the setup is applied (eden update config fetches, then
+# grafts). The copy is the tree of main@{upstream}, unpacked with git
+# archive into <dir>/<commit>, with <dir>/current pointing at it: a hook
+# that finds its scripts beside settings.json finds main's. Nothing in it
+# is a checkout: no worktree to list or switch, and a write into it, by
+# Claude Code or anyone, is gone at the next commit. A sandboxed command
+# cannot write there at all.
+eden_main_dir() {
+    printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/eden/main"
+}
+
+eden_main_refresh() {
+    local repo dir sha tmp old
+    if ! repo="$(eden_branches_repo)"; then
+        echo "no gardens repo is set up (eden init <repo>)" >&2
+        return 1
+    fi
+    if ! sha="$(git -C "$repo" rev-parse --verify --quiet 'main@{upstream}^{commit}' 2>/dev/null)"; then
+        printf '%s has no upstream for main, so what main is there is unknown\n' "$repo" >&2
+        return 1
+    fi
+    dir="$(eden_main_dir)"
+    if [[ ! -d "$dir/$sha" ]]; then
+        mkdir -p "$dir" || return 1
+        tmp="$(mktemp -d "$dir/.unpack.XXXXXX")" || return 1
+        if ! git -C "$repo" archive --format=tar -o "$tmp.tar" "$sha" \
+            || ! tar -xf "$tmp.tar" -C "$tmp" \
+            || ! mv "$tmp" "$dir/$sha"; then
+            rm -rf "$tmp" "$tmp.tar"
+            printf 'could not unpack main (%s) of %s\n' "${sha:0:7}" "$repo" >&2
+            return 1
+        fi
+        rm -f "$tmp.tar"
+    fi
+    ln -sfn "$sha" "$dir/current" || return 1
+    # Older copies: nothing links into them but through current.
+    for old in "$dir"/*; do
+        [[ "$old" != "$dir/current" && "$old" != "$dir/$sha" ]] || continue
+        [[ -d "$old" && ! -L "$old" ]] || continue
+        rm -rf "$old"
+    done
+    printf '%s\n' "$dir/current"
 }

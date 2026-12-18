@@ -8,6 +8,10 @@
 #      where <target> is read from projects/<path>/.eden-target
 #      Any directory nesting is allowed (e.g. projects/games/greenwash/)
 #
+# settings.json says what an agent may do, so for a branch in the gardens
+# repo it is linked from the copy of that repo's main (lib/repo.sh), never
+# from the checkout: an edit goes live once it is merged and grafted.
+#
 # Part of Eden's pluggable grafter system
 set -e
 trap 'echo "  !! graft-claude failed at line $LINENO" >&2' ERR
@@ -36,6 +40,8 @@ source "$EDEN_ROOT/lib/branches.sh"
 source "$EDEN_ROOT/lib/collisions.sh"
 # shellcheck source=lib/links.sh
 source "$EDEN_ROOT/lib/links.sh"
+# shellcheck source=lib/repo.sh
+source "$EDEN_ROOT/lib/repo.sh"
 
 if ! eden_branch_list_exists; then
     echo "  → No branches registered (skipping)"
@@ -45,6 +51,17 @@ fi
 added=0
 skipped=0
 conflicts=()
+
+# REPO is the gardens repo, MAIN the copy of its main, refreshed to main
+# as last fetched. Without one (no upstream, an unpack that failed),
+# MAIN_PROBLEM says why, and no settings.json of the repo is linked.
+REPO="$(eden_branches_repo)" || REPO=""
+MAIN=""
+MAIN_PROBLEM=""
+if [[ -n "$REPO" ]] && ! MAIN="$(eden_main_refresh 2>&1)"; then
+    MAIN_PROBLEM="$MAIN"
+    MAIN=""
+fi
 
 # MODE is "claims" while the targets are listed and checked for collisions,
 # "folders" while the folders to clean are listed (see _graft_claude_dir),
@@ -109,6 +126,42 @@ _graft_top_file() {
     _graft_link "$source_file" "$target_file" "$owner" "$name"
 }
 
+# _graft_settings <source .claude> <target .claude> <owner>: settings.json.
+# From a branch in the gardens repo it comes from the copy of main: one
+# that is only in the checkout is not linked, and a link a graft made
+# before, to the checkout or to a copy of main, is taken out.
+_graft_settings() {
+    local source_claude="${1%/}" target="${2%/}/settings.json" owner="$3" rel
+    if [[ -z "$REPO" || "$source_claude" != "$REPO/"* ]]; then
+        _graft_top_file "$source_claude/settings.json" "$target" "$owner" "settings.json"
+        return 0
+    fi
+    rel="${source_claude#"$REPO/"}/settings.json"
+    if [[ -z "$MAIN" ]]; then
+        if [[ "$MODE" == link && -e "$source_claude/settings.json" ]]; then
+            echo "  ⚠ settings.json ($owner): not grafted, the live one is left as it is: $MAIN_PROBLEM"
+        fi
+        return 0
+    fi
+    if [[ -e "$MAIN/$rel" ]]; then
+        _graft_link "$MAIN/$rel" "$target" "$owner" "settings.json from main"
+        return 0
+    fi
+    [[ "$MODE" == link ]] || return 0
+    if [[ -L "$target" ]]; then
+        case "$(readlink "$target")" in
+            "$source_claude/settings.json"|"$(eden_main_dir)"/*)
+                rm -f "$target"
+                echo "  × $(eden_home_path "$target") ($owner) [removed: main has no $rel]"
+                return 0
+                ;;
+        esac
+    fi
+    if [[ -e "$source_claude/settings.json" ]]; then
+        echo "  ⚠ settings.json ($owner): not on main yet, so not grafted"
+    fi
+}
+
 # The folders of flat markdown files a .claude holds; skills/ is the other.
 CLAUDE_FLAT_KINDS="rules agents commands output-styles"
 
@@ -126,13 +179,13 @@ _graft_claude_dir() {
         return 0
     fi
 
+    _graft_settings "$source_claude" "$target_claude" "$owner"
     [[ -d "$source_claude" ]] || return 0
 
     for kind in $CLAUDE_FLAT_KINDS; do
         _graft_flat_dir "$source_claude/$kind" "$target_claude/$kind" "$kind" "$owner"
     done
     _graft_skills_dir "$source_claude/skills" "$target_claude/skills" "$owner"
-    _graft_top_file "$source_claude/settings.json" "$target_claude/settings.json" "$owner" "settings.json"
     _graft_top_file "$source_claude/statusline.sh" "$target_claude/statusline.sh" "$owner" "statusline.sh"
     _graft_top_file "$source_claude/CLAUDE.md" "$target_claude/CLAUDE.md" "$owner" "CLAUDE.md"
     # `.claude/<plugin>.local.md` is Claude Code's per-project plugin-settings

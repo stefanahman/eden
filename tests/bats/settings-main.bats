@@ -1,0 +1,160 @@
+#!/usr/bin/env bats
+# settings.json comes from the gardens repo's main, never from its
+# checkout: an edit there goes live only once it is merged and grafted
+# (graft-claude, lib/repo.sh's eden_main_refresh).
+
+setup() {
+    EDEN_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+    export EDEN_ROOT
+    export HOME="$BATS_TEST_TMPDIR/home"
+    export XDG_CONFIG_HOME="$HOME/.config"
+    export XDG_STATE_HOME="$HOME/.local/state"
+    export XDG_DATA_HOME="$HOME/.local/share"
+    export EDEN_PLATFORM=arch
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
+    export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    mkdir -p "$XDG_CONFIG_HOME/eden"
+    GRAFT="$EDEN_ROOT/packages/eden/.eden/libexec/grafters/graft-claude"
+    LIVE="$HOME/.claude/settings.json"
+
+    ORIGIN="$BATS_TEST_TMPDIR/origin.git"
+    REPO="$HOME/gardens"
+    git init -q --bare -b main "$ORIGIN"
+    git init -q -b main "$REPO"
+    mkdir -p "$REPO/common/.claude" "$REPO/.claude/hooks"
+    touch "$REPO/common/.eden-graft"
+    printf '[shared]\ncommon\n' > "$REPO/.eden-gardens"
+    echo '{"v": 1}' > "$REPO/common/.claude/settings.json"
+    echo 'echo hook 1' > "$REPO/.claude/hooks/hint.sh"
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -q -m one
+    git -C "$REPO" remote add origin "$ORIGIN"
+    git -C "$REPO" push -q -u origin main
+    echo '~/gardens' > "$XDG_CONFIG_HOME/eden/branches-repo"
+}
+
+graft() {
+    run "$GRAFT"
+}
+
+# merged: a commit lands on the remote's main from elsewhere, as a merge
+# on GitHub does. The checkout sees it only once it fetches.
+merged() {
+    local other="$BATS_TEST_TMPDIR/other"
+    rm -rf "$other"
+    git clone -q "$ORIGIN" "$other"
+    echo "$1" > "$other/common/.claude/settings.json"
+    git -C "$other" commit -q -am merged
+    git -C "$other" push -q origin main
+}
+
+@test "settings.json is linked from the copy of main, not from the checkout" {
+    graft
+    [ "$status" -eq 0 ]
+    [ -L "$LIVE" ]
+    [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+    [[ "$output" =~ "settings.json from main (common)" ]]
+}
+
+@test "an edit in the checkout changes nothing live, uncommitted, committed or on a branch" {
+    graft
+    echo '{"v": 2}' > "$REPO/common/.claude/settings.json"
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+
+    git -C "$REPO" commit -q -am local
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+
+    git -C "$REPO" checkout -q -b feature
+    git -C "$REPO" push -q -u origin feature
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "a change merged to main goes live once it is fetched and grafted" {
+    graft
+    merged '{"v": 3}'
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+
+    git -C "$REPO" fetch -q
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 3}' ]
+    # The link itself stays: it points through current.
+    [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+}
+
+@test "a link to the checkout, from before, is replaced with one to main" {
+    mkdir -p "$HOME/.claude"
+    ln -s "$REPO/common/.claude/settings.json" "$LIVE"
+    graft
+    [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+}
+
+@test "the hooks beside settings.json are main's too" {
+    graft
+    echo 'echo hook 2' > "$REPO/.claude/hooks/hint.sh"
+    # As common's settings.json finds them: beside its own link.
+    l="$(readlink "$LIVE")"
+    d="${l%/common/.claude/settings.json}/.claude/hooks"
+    [ "$(cat "$d/hint.sh")" = 'echo hook 1' ]
+}
+
+@test "only one copy of main is kept" {
+    graft
+    first="$(git -C "$REPO" rev-parse HEAD)"
+    merged '{"v": 4}'
+    git -C "$REPO" fetch -q
+    graft
+    second="$(git -C "$REPO" rev-parse origin/main)"
+    [ -d "$XDG_DATA_HOME/eden/main/$second" ]
+    [ ! -e "$XDG_DATA_HOME/eden/main/$first" ]
+}
+
+@test "without an upstream for main, the live settings are left as they are" {
+    graft
+    git -C "$REPO" branch -q --unset-upstream main
+    merged '{"v": 5}'
+    graft
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "settings.json (common): not grafted, the live one is left as it is" ]]
+    [[ "$output" =~ "has no upstream for main" ]]
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "a settings.json only in the checkout is not grafted" {
+    git -C "$REPO" rm -q common/.claude/settings.json
+    git -C "$REPO" commit -q -m none
+    git -C "$REPO" push -q origin main
+    mkdir -p "$REPO/common/.claude"
+    echo '{"v": 6}' > "$REPO/common/.claude/settings.json"
+    graft
+    [ ! -e "$LIVE" ] && [ ! -L "$LIVE" ]
+    [[ "$output" =~ "settings.json (common): not on main yet, so not grafted" ]]
+}
+
+@test "once main drops settings.json, its link is taken out" {
+    graft
+    git -C "$REPO" rm -q common/.claude/settings.json
+    git -C "$REPO" commit -q -m drop
+    git -C "$REPO" push -q origin main
+    graft
+    [ ! -e "$LIVE" ] && [ ! -L "$LIVE" ]
+    [[ "$output" =~ "[removed: main has no common/.claude/settings.json]" ]]
+}
+
+@test "a branch from a plain branch list is linked as before" {
+    rm "$XDG_CONFIG_HOME/eden/branches-repo"
+    echo "$REPO/common" > "$XDG_CONFIG_HOME/eden/branches"
+    graft
+    [ "$(readlink "$LIVE")" = "$REPO/common/.claude/settings.json" ]
+}
+
+@test "eden doctor counts a link into the copy of main as no leftover" {
+    graft
+    run "$EDEN_ROOT/bin/eden-doctor" --format=plain
+    [[ ! "$output" =~ "Link into an unregistered branch" ]]
+}

@@ -89,6 +89,8 @@ source "$EDEN_ROOT/lib/branches.sh"
 source "$EDEN_ROOT/lib/collisions.sh"
 # shellcheck source=lib/services.sh
 source "$EDEN_ROOT/lib/services.sh"
+# shellcheck source=lib/repo.sh
+source "$EDEN_ROOT/lib/repo.sh"
 
 section "Eden Health Check"
 section "=================="
@@ -338,6 +340,9 @@ if command -v find >/dev/null 2>&1; then
         REGISTERED+="$(cd "$branch_path" 2>/dev/null && pwd -P || printf '%s' "$branch_path")"$'\n'
     done < <(eden_graft_roots)
     EDEN_REAL="$(cd "$EDEN_ROOT" && pwd -P)"
+    # The copy of main that settings.json is linked from (lib/repo.sh):
+    # a branch folder in it is main's, not an unregistered branch.
+    MAIN_REAL="$(cd "$(eden_main_dir)" 2>/dev/null && pwd -P || true)"
 
     # Where grafts put links, and how deep: dir|maxdepth. ~/.config goes
     # three levels down, as deep as the deepest graft
@@ -375,6 +380,7 @@ if command -v find >/dev/null 2>&1; then
         # .eden-secrets, so links into it are not branch links.
         target="$(readlink -f "$link" 2>/dev/null)" || continue
         case "$target" in "$EDEN_REAL"/*) [[ "$target" == "$EDEN_REAL"/branches/* ]] || continue ;; esac
+        [[ -z "$MAIN_REAL" || "$target" != "$MAIN_REAL"/* ]] || continue
         root="$(branch_root_of "$target")" || continue
         [[ "$root" == "$EDEN_REAL" ]] && continue
         if ! grep -qxF "$root" <<< "$REGISTERED"; then
