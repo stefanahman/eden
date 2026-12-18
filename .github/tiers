@@ -1,0 +1,25 @@
+# Who lands a pull request in this repository, by the paths it changes.
+# pr-land reads this file on main, never a pull request's own copy
+# (eden-gardens' tools/pr-land, "pr-land --help"):
+#   1  an agent lands it
+#   2  an agent lands it after the fresh review; the morning digest lists it
+#   3  Stefan lands it
+# A line is "<tier> <pattern>": * matches within a folder, ** any number
+# of folders. A path takes the highest tier of the lines that match it,
+# and tier 3 when none does.
+#
+# eden update config runs whatever main holds, with Stefan's access, on
+# every machine, and an agent may run it: every path not listed below,
+# the code, the installers and the grafters, is tier 3.
+
+# Words for people.
+1 README.md
+1 ARCHITECTURE.md
+1 CONTRIBUTING.md
+1 CHANGELOG.md
+1 docs/**
+
+# What agents load here, and the tests, which run in CI only.
+2 CLAUDE.md
+2 tests/**
+2 test.sh
