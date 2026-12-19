@@ -201,8 +201,11 @@ warn_shadowed_by_copies() {
 packages_mac() {
     command -v brew >/dev/null 2>&1 || fail "Homebrew not found: install it first"
 
-    log "brew update…"
-    brew update || fail "brew update failed"
+    # --force fetches every tap. Without it, brew skips a tap whose branch
+    # GitHub's API reports unchanged, and right after a release that answer
+    # can still be the old one, so a cask pushed minutes earlier stays out.
+    log "brew update --force…"
+    brew update --force || fail "brew update failed"
 
     # The trunk's Brewfile, then each branch's, as graft-brew finds them.
     # A gardens repo that is not main has its Brewfiles left out.

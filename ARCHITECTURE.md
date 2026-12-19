@@ -101,7 +101,7 @@ See [docs/grafters.md](docs/grafters.md) for strategies, patterns, and how to cr
 | `eden init [<repo>]` | First-run setup; with a repo that has `.eden-gardens`, grows its gardens and grafts |
 | `eden update` | `config`, `packages` and `claude` in turn; a failed part does not stop the next |
 | `eden update config` | The trunk's main pulled, re-planted; the gardens' repo to main; then `eden graft --skip brew` |
-| `eden update packages` | macOS: `brew update`, then `brew bundle` over the trunk's and every branch's Brewfile. Arch: what `pacman.txt` lists and is missing |
+| `eden update packages` | macOS: `brew update --force`, which fetches every tap, then `brew bundle` over the trunk's and every branch's Brewfile. Arch: what `pacman.txt` lists and is missing |
 | `eden update claude` | `claude update`, every marketplace, then each user plugin |
 | `eden branch` | Manage branches (add, list, remove, new; move with gardens) |
 | `eden garden` | Gardens grown here and the one in view (list, add, remove, use, new) |

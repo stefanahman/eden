@@ -181,11 +181,11 @@ gardens_repo() {
 
 # eden update packages ----------------------------------------------------------
 
-@test "packages on macOS: brew update, then brew bundle over the trunk's Brewfile and each branch's" {
+@test "packages on macOS: brew update --force, then brew bundle over the trunk's Brewfile and each branch's" {
     branch_with_brewfile
     EDEN_PLATFORM=mac update packages
     [ "$status" -eq 0 ]
-    [ "$(head -n 1 "$CALLS")" = "brew update" ]
+    [ "$(head -n 1 "$CALLS")" = "brew update --force" ]
     called "brew bundle --upgrade --file=$TRUNK/Brewfile"
     called "brew bundle --upgrade --file=$HOME/branches/work/Brewfile"
     none '^(stow|eden-graft|claude|yay|pacman) '
