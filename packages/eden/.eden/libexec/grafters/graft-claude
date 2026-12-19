@@ -71,6 +71,12 @@ if [[ -n "$REPO" ]]; then
     rm -f "$main_err"
 fi
 
+# MODE is "claims" while the targets are listed and checked for collisions,
+# "folders" while the folders to clean are listed (see _graft_claude_dir),
+# then "link". A link that points elsewhere was left by an earlier graft
+# (the claims have ruled out another branch), so it is replaced.
+MODE="claims"
+
 # _graft_link <source> <target> <owner> <label>: claim or link one entry.
 _graft_link() {
     local source="$1" target="$2" owner="$3" label="$4"
