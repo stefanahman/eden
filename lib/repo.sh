@@ -81,8 +81,8 @@ eden_branches_repo_pull() {
 # The copy of main that live settings come from.
 #
 #   eden_main_dir      where the copies are kept
-#   eden_main_refresh  fetches the gardens repo, unpacks its main as the
-#                      remote has it, and prints the copy's path
+#   eden_main_refresh  fetches the gardens repo's main into eden's own
+#                      repository, unpacks it, and prints the copy's path
 #                      (<dir>/current); exit 1 with the reason on stderr
 #                      when there is no copy to give
 #
@@ -94,58 +94,85 @@ eden_branches_repo_pull() {
 # archive into <dir>/<commit>, with <dir>/current pointing at it: a hook
 # that finds its scripts beside settings.json finds main's.
 #
-# Each refresh fetches origin's main into refs/eden/main and reads that,
-# so neither a ref written by hand in the checkout, where agents work,
-# nor its branch.main.* settings choose what goes live. Where origin
-# points is the checkout's own git config, though: an origin moved to
-# another repository makes that one's main live. When the fetch fails
-# (offline, a remote that cannot be reached), the copy stays at the last
-# main fetched, and that is said on stderr. Nothing in the copy is a
-# checkout: no worktree to list or switch, and a write into it, by Claude
-# Code or anyone, is gone once main moves on. A sandboxed command cannot
-# write there at all.
+# Everything in the checkout, its .git included, is where agents work, so
+# none of it is read for the copy. eden keeps a bare repository of its
+# own, <dir>.git, whose origin is copied from the checkout once, when it
+# is made; an origin that is the checkout itself, by any spelling, is
+# refused then. Each refresh fetches main there and unpacks it with no
+# config or attributes but that repository's, so no ref, branch.main.*,
+# url rewrite, filter or export-ignore in the checkout changes what goes
+# live. A checkout whose origin later differs is named on stderr; to
+# follow it, delete <dir>.git. The fetch still reads your global git
+# config, for its credentials. When the fetch fails (offline, a remote
+# that cannot be reached), the copy stays at the last main fetched, and
+# that is said on stderr. A write into the copy, by Claude Code or
+# anyone, is gone once main moves on. A sandboxed command cannot write
+# there at all.
 eden_main_dir() {
     printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/eden/main"
 }
 
 eden_main_refresh() {
-    local repo dir url sha tmp old
+    local repo dir git url own gd sha tmp old
     dir="$(eden_main_dir)"
+    git="$dir.git"
     if ! repo="$(eden_branches_repo)"; then
         echo "no gardens repo is set up (eden init <repo>)" >&2
         return 1
     fi
-    # Always origin's main, whatever branch.main.* in the checkout says:
-    # an agent can set those, and they would name another branch, or the
-    # checkout itself, as main.
-    if ! url="$(git -C "$repo" config --get remote.origin.url)"; then
-        printf '%s has no remote origin, so what main is there is unknown\n' "$repo" >&2
-        return 1
+    url="$(git -C "$repo" config --get remote.origin.url 2>/dev/null)" || url=""
+    if [[ ! -d "$git" ]]; then
+        if [[ -z "$url" ]]; then
+            printf '%s has no remote origin, so what main is there is unknown\n' "$repo" >&2
+            return 1
+        fi
+        # The checkout itself, by any spelling (., its path, its .git,
+        # file://), would make its own commits main.
+        own="$(cd "$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
+        gd="$(cd "$repo" 2>/dev/null && git -C "${url#file://}" rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+        if [[ -n "$gd" && "$(cd "$gd" 2>/dev/null && pwd -P)" == "$own" ]]; then
+            printf '%s has itself as its origin, so its main is not a remote one\n' "$repo" >&2
+            return 1
+        fi
+        mkdir -p "$(dirname "$git")" || return 1
+        tmp="$(mktemp -d "$git.XXXXXX")" || return 1
+        if ! git init --quiet --bare "$tmp" \
+            || ! git --git-dir="$tmp" config remote.origin.url "$url" \
+            || ! mv "$tmp" "$git"; then
+            rm -rf "$tmp"
+            printf 'could not set up %s\n' "$git" >&2
+            return 1
+        fi
     fi
-    if [[ "$url" == . || "$(cd "$repo" 2>/dev/null && cd "$url" 2>/dev/null && pwd -P)" == "$(cd "$repo" && pwd -P)" ]]; then
-        printf '%s has itself as its origin, so its main is not a remote one\n' "$repo" >&2
-        return 1
+    own="$(git --git-dir="$git" config --get remote.origin.url)"
+    if [[ -n "$url" && "$url" != "$own" ]]; then
+        printf '%s fetches main from %s, not from %s as the checkout says; to follow the checkout, delete %s\n' \
+            "$git" "$own" "$url" "$git" >&2
     fi
-    if ! git -C "$repo" fetch --quiet --no-tags origin '+refs/heads/main:refs/eden/main' >/dev/null 2>&1; then
+    if ! git --git-dir="$git" fetch --quiet --no-tags origin '+refs/heads/main:refs/heads/main' >/dev/null 2>&1; then
         if [[ -d "$dir/current/" ]]; then
-            printf 'could not fetch %s, so the copy of main stays at %s\n' "$repo" "$(readlink "$dir/current" | cut -c1-7)" >&2
+            printf 'could not fetch %s, so the copy of main stays at %s\n' "$own" "$(readlink "$dir/current" | cut -c1-7)" >&2
             printf '%s\n' "$dir/current"
             return 0
         fi
-        printf 'could not fetch %s, so what main is there is unknown\n' "$repo" >&2
+        printf 'could not fetch %s, so what main is there is unknown\n' "$own" >&2
         return 1
     fi
-    sha="$(git -C "$repo" rev-parse --verify --quiet 'refs/eden/main^{commit}')" || {
-        printf 'could not read the main fetched from %s\n' "$repo" >&2
+    sha="$(git --git-dir="$git" rev-parse --verify --quiet 'refs/heads/main^{commit}')" || {
+        printf 'could not read the main fetched from %s\n' "$own" >&2
         return 1
     }
     if [[ ! -d "$dir/$sha" ]]; then
         mkdir -p "$dir" || return 1
         tmp="$(mktemp -d "$dir/.unpack.XXXXXX")" || return 1
-        if ! git -C "$repo" archive --format=tar -o "$tmp.tar" "$sha" \
+        # With no config or attributes but eden's own repository's, which
+        # sets none: no filter or export-ignore can change a file.
+        if ! GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 \
+            git --git-dir="$git" -c core.attributesFile=/dev/null \
+                archive --format=tar -o "$tmp.tar" "$sha" \
             || ! tar -xf "$tmp.tar" -C "$tmp"; then
             rm -rf "$tmp" "$tmp.tar"
-            printf 'could not unpack main (%s) of %s\n' "${sha:0:7}" "$repo" >&2
+            printf 'could not unpack main (%s) from %s\n' "${sha:0:7}" "$git" >&2
             return 1
         fi
         rm -f "$tmp.tar"
@@ -155,7 +182,7 @@ eden_main_refresh() {
             rm -rf "$tmp"
         elif ! mv "$tmp" "$dir/$sha"; then
             rm -rf "$tmp"
-            printf 'could not unpack main (%s) of %s\n' "${sha:0:7}" "$repo" >&2
+            printf 'could not unpack main (%s) from %s\n' "${sha:0:7}" "$git" >&2
             return 1
         fi
     fi

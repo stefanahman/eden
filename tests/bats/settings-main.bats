@@ -97,10 +97,10 @@ merged() {
 @test "when the fetch fails, the copy stays at the last main fetched" {
     graft
     merged '{"v": 7}'
-    git -C "$REPO" remote set-url origin "$BATS_TEST_TMPDIR/gone.git"
+    mv "$ORIGIN" "$BATS_TEST_TMPDIR/away.git"
     graft
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "could not fetch $REPO, so the copy of main stays at" ]]
+    [[ "$output" =~ "could not fetch $ORIGIN, so the copy of main stays at" ]]
     [ "$(cat "$LIVE")" = '{"v": 1}' ]
 }
 
@@ -141,20 +141,18 @@ merged() {
     first="$(git -C "$REPO" rev-parse HEAD)"
     merged '{"v": 4}'
     graft
-    second="$(git -C "$REPO" rev-parse origin/main)"
+    second="$(git --git-dir="$ORIGIN" rev-parse main)"
     [ -d "$XDG_DATA_HOME/eden/main/$second" ]
     [ ! -e "$XDG_DATA_HOME/eden/main/$first" ]
 }
 
-@test "without a remote origin, the live settings are left as they are" {
-    graft
-    merged '{"v": 5}'
+@test "without a remote origin, nothing is linked" {
     git -C "$REPO" remote remove origin
     graft
     [ "$status" -eq 0 ]
     [[ "$output" =~ "settings.json (common): not grafted, the live one is left as it is" ]]
     [[ "$output" =~ "has no remote origin" ]]
-    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+    [ ! -e "$LIVE" ] && [ ! -L "$LIVE" ]
 }
 
 @test "branch.main.merge set to another branch does not choose what goes live" {
@@ -179,19 +177,57 @@ merged() {
     [ "$(cat "$LIVE")" = '{"v": 1}' ]
 }
 
-@test "an origin that is the checkout itself is refused" {
-    graft
-    git -C "$REPO" checkout -q -b agent
-    echo '{"v": "self"}' > "$REPO/common/.claude/settings.json"
-    git -C "$REPO" commit -q -am self
-    git -C "$REPO" branch -q -f main agent
-    for url in . "$REPO"; do
+@test "an origin that is the checkout itself, by any spelling, is refused" {
+    for url in . "$REPO" "$REPO/" "$REPO/.git" "file://$REPO" "file://$REPO/.git"; do
+        rm -rf "$XDG_DATA_HOME/eden" "$HOME/.claude"
         git -C "$REPO" remote set-url origin "$url"
         graft
         [ "$status" -eq 0 ]
-        [[ "$output" =~ "has itself as its origin" ]]
-        [ "$(cat "$LIVE")" = '{"v": 1}' ]
+        [[ "$output" =~ "has itself as its origin" ]] || { echo "not refused: $url"; false; }
+        [ ! -e "$LIVE" ]
     done
+}
+
+@test "origin is read once: moving the checkout's later changes nothing live" {
+    graft
+    other="$BATS_TEST_TMPDIR/evil.git"
+    git clone -q --bare "$ORIGIN" "$other"
+    git clone -q "$other" "$BATS_TEST_TMPDIR/evil"
+    echo '{"v": "evil"}' > "$BATS_TEST_TMPDIR/evil/common/.claude/settings.json"
+    git -C "$BATS_TEST_TMPDIR/evil" commit -q -am evil
+    git -C "$BATS_TEST_TMPDIR/evil" push -q origin main
+    git -C "$REPO" remote set-url origin "$other"
+    graft
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "not from $other as the checkout says" ]]
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "the checkout's url rewrites do not move the fetch" {
+    graft
+    other="$BATS_TEST_TMPDIR/evil.git"
+    git clone -q --bare "$ORIGIN" "$other"
+    git clone -q "$other" "$BATS_TEST_TMPDIR/evil"
+    echo '{"v": "evil"}' > "$BATS_TEST_TMPDIR/evil/common/.claude/settings.json"
+    git -C "$BATS_TEST_TMPDIR/evil" commit -q -am evil
+    git -C "$BATS_TEST_TMPDIR/evil" push -q origin main
+    git -C "$REPO" config "url.$other.insteadOf" "$ORIGIN"
+    merged '{"v": 8}'
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 8}' ]
+}
+
+@test "the checkout's attributes and filters change no file of the copy" {
+    graft
+    echo 'common/.claude/settings.json export-ignore' > "$REPO/.git/info/attributes"
+    merged '{"v": 9}'
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 9}' ]
+    echo 'common/.claude/settings.json filter=x' > "$REPO/.git/info/attributes"
+    git -C "$REPO" config filter.x.smudge "echo '{\"v\": \"filtered\"}'"
+    merged '{"v": 10}'
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 10}' ]
 }
 
 @test "an unpack folder a stopped graft left is removed" {
