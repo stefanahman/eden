@@ -19,7 +19,11 @@
 1 CHANGELOG.md
 1 docs/**
 
-# What agents load here, and the tests, which run in CI only.
+# What agents load here.
 2 CLAUDE.md
-2 tests/**
-2 test.sh
+
+# The tests are tier 3 with the code, by having no line: they hold what
+# that code may do, such as tests/bats/settings-main.bats holding that
+# settings.json goes live only from main, and loosening one loosens
+# that hold. A tier-3 path needs no line here, so leaving one out keeps
+# it in tier 3; only a line that lowers a path could let one through.
