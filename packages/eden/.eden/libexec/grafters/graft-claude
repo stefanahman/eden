@@ -8,9 +8,10 @@
 #      where <target> is read from projects/<path>/.eden-target
 #      Any directory nesting is allowed (e.g. projects/games/greenwash/)
 #
-# settings.json says what an agent may do, so for a branch in the gardens
-# repo it is linked from the copy of that repo's main (lib/repo.sh), never
-# from the checkout: an edit goes live once it is merged and grafted.
+# settings.json says what an agent may do, and statusline.sh runs as you
+# every second, so for a branch in the gardens repo both are linked from
+# the copy of that repo's main (lib/repo.sh), never from the checkout: an
+# edit goes live once it is merged and grafted.
 #
 # Part of Eden's pluggable grafter system
 set -e
@@ -52,22 +53,23 @@ added=0
 skipped=0
 conflicts=()
 
-# REPO is the gardens repo, MAIN the copy of its main, refreshed to main
-# as last fetched. Without one (no upstream, an unpack that failed),
-# MAIN_PROBLEM says why, and no settings.json of the repo is linked.
+# REPO is the gardens repo, MAIN the copy of its main, fetched and
+# refreshed. Without one, MAIN_PROBLEM says why, and no settings.json or
+# statusline.sh of the repo is linked; MAIN_NOTE is a warning to say.
 REPO="$(eden_branches_repo)" || REPO=""
 MAIN=""
 MAIN_PROBLEM=""
-if [[ -n "$REPO" ]] && ! MAIN="$(eden_main_refresh 2>&1)"; then
-    MAIN_PROBLEM="$MAIN"
-    MAIN=""
+MAIN_NOTE=""
+if [[ -n "$REPO" ]]; then
+    main_err="$(mktemp)"
+    if MAIN="$(eden_main_refresh 2>"$main_err")"; then
+        MAIN_NOTE="$(cat "$main_err")"
+    else
+        MAIN=""
+        MAIN_PROBLEM="$(cat "$main_err")"
+    fi
+    rm -f "$main_err"
 fi
-
-# MODE is "claims" while the targets are listed and checked for collisions,
-# "folders" while the folders to clean are listed (see _graft_claude_dir),
-# then "link". A link that points elsewhere was left by an earlier graft
-# (the claims have ruled out another branch), so it is replaced.
-MODE="claims"
 
 # _graft_link <source> <target> <owner> <label>: claim or link one entry.
 _graft_link() {
@@ -126,39 +128,40 @@ _graft_top_file() {
     _graft_link "$source_file" "$target_file" "$owner" "$name"
 }
 
-# _graft_settings <source .claude> <target .claude> <owner>: settings.json.
-# From a branch in the gardens repo it comes from the copy of main: one
-# that is only in the checkout is not linked, and a link a graft made
-# before, to the checkout or to a copy of main, is taken out.
-_graft_settings() {
-    local source_claude="${1%/}" target="${2%/}/settings.json" owner="$3" rel
+# _graft_from_main <source .claude> <target .claude> <owner> <name>: a
+# file that says what an agent may do, or runs as you. From a branch in
+# the gardens repo it comes from the copy of main: one that is only in
+# the checkout is not linked, and a link a graft made before, to the
+# checkout or to a copy of main, is taken out.
+_graft_from_main() {
+    local source_claude="${1%/}" target="${2%/}/$4" owner="$3" name="$4" rel
     if [[ -z "$REPO" || "$source_claude" != "$REPO/"* ]]; then
-        _graft_top_file "$source_claude/settings.json" "$target" "$owner" "settings.json"
+        _graft_top_file "$source_claude/$name" "$target" "$owner" "$name"
         return 0
     fi
-    rel="${source_claude#"$REPO/"}/settings.json"
+    rel="${source_claude#"$REPO/"}/$name"
     if [[ -z "$MAIN" ]]; then
-        if [[ "$MODE" == link && -e "$source_claude/settings.json" ]]; then
-            echo "  ⚠ settings.json ($owner): not grafted, the live one is left as it is: $MAIN_PROBLEM"
+        if [[ "$MODE" == link && -e "$source_claude/$name" ]]; then
+            echo "  ⚠ $name ($owner): not grafted, the live one is left as it is: $MAIN_PROBLEM"
         fi
         return 0
     fi
     if [[ -e "$MAIN/$rel" ]]; then
-        _graft_link "$MAIN/$rel" "$target" "$owner" "settings.json from main"
+        _graft_link "$MAIN/$rel" "$target" "$owner" "$name from main"
         return 0
     fi
     [[ "$MODE" == link ]] || return 0
     if [[ -L "$target" ]]; then
         case "$(readlink "$target")" in
-            "$source_claude/settings.json"|"$(eden_main_dir)"/*)
+            "$source_claude/$name"|"$(eden_main_dir)"/*)
                 rm -f "$target"
                 echo "  × $(eden_home_path "$target") ($owner) [removed: main has no $rel]"
                 return 0
                 ;;
         esac
     fi
-    if [[ -e "$source_claude/settings.json" ]]; then
-        echo "  ⚠ settings.json ($owner): not on main yet, so not grafted"
+    if [[ -e "$source_claude/$name" ]]; then
+        echo "  ⚠ $name ($owner): not on main yet, so not grafted"
     fi
 }
 
@@ -179,14 +182,14 @@ _graft_claude_dir() {
         return 0
     fi
 
-    _graft_settings "$source_claude" "$target_claude" "$owner"
+    _graft_from_main "$source_claude" "$target_claude" "$owner" settings.json
+    _graft_from_main "$source_claude" "$target_claude" "$owner" statusline.sh
     [[ -d "$source_claude" ]] || return 0
 
     for kind in $CLAUDE_FLAT_KINDS; do
         _graft_flat_dir "$source_claude/$kind" "$target_claude/$kind" "$kind" "$owner"
     done
     _graft_skills_dir "$source_claude/skills" "$target_claude/skills" "$owner"
-    _graft_top_file "$source_claude/statusline.sh" "$target_claude/statusline.sh" "$owner" "statusline.sh"
     _graft_top_file "$source_claude/CLAUDE.md" "$target_claude/CLAUDE.md" "$owner" "CLAUDE.md"
     # `.claude/<plugin>.local.md` is Claude Code's per-project plugin-settings
     # convention (gitignored in the target, so a branch is where it lives).
@@ -228,6 +231,9 @@ graft_all() {
     done < <(eden_graft_roots)
 }
 
+if [[ -n "$MAIN_NOTE" ]]; then
+    echo "  ⚠ $MAIN_NOTE"
+fi
 graft_all | eden_check_collisions || exit 1
 folders=()
 while IFS= read -r folder; do

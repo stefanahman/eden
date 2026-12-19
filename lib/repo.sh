@@ -81,35 +81,55 @@ eden_branches_repo_pull() {
 # The copy of main that live settings come from.
 #
 #   eden_main_dir      where the copies are kept
-#   eden_main_refresh  unpacks the gardens repo's main, as its remote had
-#                      it at the last fetch, and prints the copy's path
+#   eden_main_refresh  fetches the gardens repo, unpacks its main as the
+#                      remote has it, and prints the copy's path
 #                      (<dir>/current); exit 1 with the reason on stderr
+#                      when there is no copy to give
 #
-# Claude Code's settings.json says what an agent may do. Linked from the
-# checkout, an edit there would change it at once, before any review, so
-# graft-claude links it from this copy instead: a change goes live once
-# it is merged and the setup is applied (eden update config fetches, then
-# grafts). The copy is the tree of main@{upstream}, unpacked with git
+# Claude Code's settings.json says what an agent may do, and its status
+# line command runs with your access. Linked from the checkout, an edit
+# there would change them at once, before any review, so graft-claude
+# links them from this copy instead: a change goes live once it is merged
+# and grafted. The copy is the tree of main@{upstream}, unpacked with git
 # archive into <dir>/<commit>, with <dir>/current pointing at it: a hook
-# that finds its scripts beside settings.json finds main's. Nothing in it
-# is a checkout: no worktree to list or switch, and a write into it, by
-# Claude Code or anyone, is gone at the next commit. A sandboxed command
-# cannot write there at all.
+# that finds its scripts beside settings.json finds main's.
+#
+# main@{upstream} is read right after a fetch, so a ref written by hand
+# in the checkout, where agents work, is overwritten before it is read.
+# When the fetch fails (offline, a remote that cannot be reached), the
+# copy stays at the last main fetched, and that is said on stderr.
+# Nothing in the copy is a checkout: no worktree to list or switch, and
+# a write into it, by Claude Code or anyone, is gone at the next commit.
+# A sandboxed command cannot write there at all.
 eden_main_dir() {
     printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/eden/main"
 }
 
 eden_main_refresh() {
-    local repo dir sha tmp old
+    local repo dir remote sha tmp old
+    dir="$(eden_main_dir)"
     if ! repo="$(eden_branches_repo)"; then
         echo "no gardens repo is set up (eden init <repo>)" >&2
         return 1
     fi
-    if ! sha="$(git -C "$repo" rev-parse --verify --quiet 'main@{upstream}^{commit}' 2>/dev/null)"; then
+    if ! remote="$(git -C "$repo" config --get branch.main.remote)" \
+        || ! git -C "$repo" rev-parse --verify --quiet 'main@{upstream}' >/dev/null 2>&1; then
         printf '%s has no upstream for main, so what main is there is unknown\n' "$repo" >&2
         return 1
     fi
-    dir="$(eden_main_dir)"
+    if ! git -C "$repo" fetch --quiet "$remote" >/dev/null 2>&1; then
+        if [[ -d "$dir/current/" ]]; then
+            printf 'could not fetch %s, so the copy of main stays at %s\n' "$repo" "$(readlink "$dir/current" | cut -c1-7)" >&2
+            printf '%s\n' "$dir/current"
+            return 0
+        fi
+        printf 'could not fetch %s, so what main is there is unknown\n' "$repo" >&2
+        return 1
+    fi
+    sha="$(git -C "$repo" rev-parse --verify --quiet 'main@{upstream}^{commit}')" || {
+        printf '%s has no upstream for main, so what main is there is unknown\n' "$repo" >&2
+        return 1
+    }
     if [[ ! -d "$dir/$sha" ]]; then
         mkdir -p "$dir" || return 1
         tmp="$(mktemp -d "$dir/.unpack.XXXXXX")" || return 1

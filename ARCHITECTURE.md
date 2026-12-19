@@ -71,7 +71,7 @@ integrate branch content. Each grafter handles one concern independently.
 |---------|-------------|
 | `graft-bin` | Symlinks branch binaries into `~/.eden/bin/` |
 | `graft-brew` | Runs `brew bundle` on branch Brewfiles (macOS only) |
-| `graft-claude` | Symlinks Claude rules, agents, commands, output styles, skills, `settings.json`, `statusline.sh`, `CLAUDE.md` and `*.local.md`; `settings.json` from a copy of the gardens repo's main, not its checkout |
+| `graft-claude` | Symlinks Claude rules, agents, commands, output styles, skills, `settings.json`, `statusline.sh`, `CLAUDE.md` and `*.local.md`; `settings.json` and `statusline.sh` from a copy of the gardens repo's main, not its checkout |
 | `graft-configs` | Symlinks paths listed in branch `.eden-graft` allowlists |
 | `graft-env` | Symlinks POSIX sh env files into `~/.config/eden/env.d/`, loaded by bash and zsh |
 | `graft-git` | Creates git `includeIf` directives for branch identities |

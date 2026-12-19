@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# settings.json comes from the gardens repo's main, never from its
-# checkout: an edit there goes live only once it is merged and grafted
-# (graft-claude, lib/repo.sh's eden_main_refresh).
+# settings.json and statusline.sh come from the gardens repo's main,
+# never from its checkout: an edit there goes live only once it is merged
+# and grafted (graft-claude, lib/repo.sh's eden_main_refresh).
 
 setup() {
     EDEN_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
@@ -26,6 +26,7 @@ setup() {
     touch "$REPO/common/.eden-graft"
     printf '[shared]\ncommon\n' > "$REPO/.eden-gardens"
     echo '{"v": 1}' > "$REPO/common/.claude/settings.json"
+    echo 'echo status 1' > "$REPO/common/.claude/statusline.sh"
     echo 'echo hook 1' > "$REPO/.claude/hooks/hint.sh"
     git -C "$REPO" add -A
     git -C "$REPO" commit -q -m one
@@ -74,17 +75,49 @@ merged() {
     [ "$(cat "$LIVE")" = '{"v": 1}' ]
 }
 
-@test "a change merged to main goes live once it is fetched and grafted" {
+@test "a change merged to main goes live at the next graft, which fetches it" {
     graft
     merged '{"v": 3}'
-    graft
-    [ "$(cat "$LIVE")" = '{"v": 1}' ]
-
-    git -C "$REPO" fetch -q
     graft
     [ "$(cat "$LIVE")" = '{"v": 3}' ]
     # The link itself stays: it points through current.
     [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+}
+
+@test "a ref written by hand in the checkout is not what goes live" {
+    graft
+    git -C "$REPO" checkout -q -b agent
+    echo '{"v": "agent"}' > "$REPO/common/.claude/settings.json"
+    git -C "$REPO" commit -q -am agent
+    git -C "$REPO" update-ref refs/remotes/origin/main HEAD
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "when the fetch fails, the copy stays at the last main fetched" {
+    graft
+    merged '{"v": 7}'
+    git -C "$REPO" remote set-url origin "$BATS_TEST_TMPDIR/gone.git"
+    graft
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "could not fetch $REPO, so the copy of main stays at" ]]
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "with no copy yet and no fetch, nothing is linked from the checkout" {
+    git -C "$REPO" remote set-url origin "$BATS_TEST_TMPDIR/gone.git"
+    graft
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "settings.json (common): not grafted, the live one is left as it is: could not fetch" ]]
+    [ ! -e "$LIVE" ] && [ ! -L "$LIVE" ]
+}
+
+@test "statusline.sh, which Claude Code runs as you, comes from main too" {
+    graft
+    [ "$(readlink "$HOME/.claude/statusline.sh")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/statusline.sh" ]
+    echo 'echo status 2' > "$REPO/common/.claude/statusline.sh"
+    graft
+    [ "$(cat "$HOME/.claude/statusline.sh")" = 'echo status 1' ]
 }
 
 @test "a link to the checkout, from before, is replaced with one to main" {
@@ -107,7 +140,6 @@ merged() {
     graft
     first="$(git -C "$REPO" rev-parse HEAD)"
     merged '{"v": 4}'
-    git -C "$REPO" fetch -q
     graft
     second="$(git -C "$REPO" rev-parse origin/main)"
     [ -d "$XDG_DATA_HOME/eden/main/$second" ]
@@ -129,7 +161,6 @@ merged() {
     git -C "$REPO" rm -q common/.claude/settings.json
     git -C "$REPO" commit -q -m none
     git -C "$REPO" push -q origin main
-    mkdir -p "$REPO/common/.claude"
     echo '{"v": 6}' > "$REPO/common/.claude/settings.json"
     graft
     [ ! -e "$LIVE" ] && [ ! -L "$LIVE" ]
@@ -151,6 +182,7 @@ merged() {
     echo "$REPO/common" > "$XDG_CONFIG_HOME/eden/branches"
     graft
     [ "$(readlink "$LIVE")" = "$REPO/common/.claude/settings.json" ]
+    [ "$(readlink "$HOME/.claude/statusline.sh")" = "$REPO/common/.claude/statusline.sh" ]
 }
 
 @test "eden doctor counts a link into the copy of main as no leftover" {
