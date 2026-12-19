@@ -90,34 +90,43 @@ eden_branches_repo_pull() {
 # line command runs with your access. Linked from the checkout, an edit
 # there would change them at once, before any review, so graft-claude
 # links them from this copy instead: a change goes live once it is merged
-# and grafted. The copy is the tree of main@{upstream}, unpacked with git
+# and grafted. The copy is the tree of origin's main, unpacked with git
 # archive into <dir>/<commit>, with <dir>/current pointing at it: a hook
 # that finds its scripts beside settings.json finds main's.
 #
-# main@{upstream} is read right after a fetch, so a ref written by hand
-# in the checkout, where agents work, is overwritten before it is read.
-# When the fetch fails (offline, a remote that cannot be reached), the
-# copy stays at the last main fetched, and that is said on stderr.
-# Nothing in the copy is a checkout: no worktree to list or switch, and
-# a write into it, by Claude Code or anyone, is gone at the next commit.
-# A sandboxed command cannot write there at all.
+# Each refresh fetches origin's main into refs/eden/main and reads that,
+# so neither a ref written by hand in the checkout, where agents work,
+# nor its branch.main.* settings choose what goes live. Where origin
+# points is the checkout's own git config, though: an origin moved to
+# another repository makes that one's main live. When the fetch fails
+# (offline, a remote that cannot be reached), the copy stays at the last
+# main fetched, and that is said on stderr. Nothing in the copy is a
+# checkout: no worktree to list or switch, and a write into it, by Claude
+# Code or anyone, is gone once main moves on. A sandboxed command cannot
+# write there at all.
 eden_main_dir() {
     printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/eden/main"
 }
 
 eden_main_refresh() {
-    local repo dir remote sha tmp old
+    local repo dir url sha tmp old
     dir="$(eden_main_dir)"
     if ! repo="$(eden_branches_repo)"; then
         echo "no gardens repo is set up (eden init <repo>)" >&2
         return 1
     fi
-    if ! remote="$(git -C "$repo" config --get branch.main.remote)" \
-        || ! git -C "$repo" rev-parse --verify --quiet 'main@{upstream}' >/dev/null 2>&1; then
-        printf '%s has no upstream for main, so what main is there is unknown\n' "$repo" >&2
+    # Always origin's main, whatever branch.main.* in the checkout says:
+    # an agent can set those, and they would name another branch, or the
+    # checkout itself, as main.
+    if ! url="$(git -C "$repo" config --get remote.origin.url)"; then
+        printf '%s has no remote origin, so what main is there is unknown\n' "$repo" >&2
         return 1
     fi
-    if ! git -C "$repo" fetch --quiet "$remote" >/dev/null 2>&1; then
+    if [[ "$url" == . || "$(cd "$repo" 2>/dev/null && cd "$url" 2>/dev/null && pwd -P)" == "$(cd "$repo" && pwd -P)" ]]; then
+        printf '%s has itself as its origin, so its main is not a remote one\n' "$repo" >&2
+        return 1
+    fi
+    if ! git -C "$repo" fetch --quiet --no-tags origin '+refs/heads/main:refs/eden/main' >/dev/null 2>&1; then
         if [[ -d "$dir/current/" ]]; then
             printf 'could not fetch %s, so the copy of main stays at %s\n' "$repo" "$(readlink "$dir/current" | cut -c1-7)" >&2
             printf '%s\n' "$dir/current"
@@ -126,25 +135,34 @@ eden_main_refresh() {
         printf 'could not fetch %s, so what main is there is unknown\n' "$repo" >&2
         return 1
     fi
-    sha="$(git -C "$repo" rev-parse --verify --quiet 'main@{upstream}^{commit}')" || {
-        printf '%s has no upstream for main, so what main is there is unknown\n' "$repo" >&2
+    sha="$(git -C "$repo" rev-parse --verify --quiet 'refs/eden/main^{commit}')" || {
+        printf 'could not read the main fetched from %s\n' "$repo" >&2
         return 1
     }
     if [[ ! -d "$dir/$sha" ]]; then
         mkdir -p "$dir" || return 1
         tmp="$(mktemp -d "$dir/.unpack.XXXXXX")" || return 1
         if ! git -C "$repo" archive --format=tar -o "$tmp.tar" "$sha" \
-            || ! tar -xf "$tmp.tar" -C "$tmp" \
-            || ! mv "$tmp" "$dir/$sha"; then
+            || ! tar -xf "$tmp.tar" -C "$tmp"; then
             rm -rf "$tmp" "$tmp.tar"
             printf 'could not unpack main (%s) of %s\n' "${sha:0:7}" "$repo" >&2
             return 1
         fi
         rm -f "$tmp.tar"
+        # Another graft may have unpacked the same commit meanwhile: mv
+        # would then move this copy into that one.
+        if [[ -d "$dir/$sha" ]]; then
+            rm -rf "$tmp"
+        elif ! mv "$tmp" "$dir/$sha"; then
+            rm -rf "$tmp"
+            printf 'could not unpack main (%s) of %s\n' "${sha:0:7}" "$repo" >&2
+            return 1
+        fi
     fi
     ln -sfn "$sha" "$dir/current" || return 1
-    # Older copies: nothing links into them but through current.
-    for old in "$dir"/*; do
+    # Older copies: nothing links into them but through current. An
+    # unpack folder left by a graft that was stopped goes too.
+    for old in "$dir"/* "$dir"/.unpack.*; do
         [[ "$old" != "$dir/current" && "$old" != "$dir/$sha" ]] || continue
         [[ -d "$old" && ! -L "$old" ]] || continue
         rm -rf "$old"

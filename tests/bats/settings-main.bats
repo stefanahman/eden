@@ -146,15 +146,61 @@ merged() {
     [ ! -e "$XDG_DATA_HOME/eden/main/$first" ]
 }
 
-@test "without an upstream for main, the live settings are left as they are" {
+@test "without a remote origin, the live settings are left as they are" {
     graft
-    git -C "$REPO" branch -q --unset-upstream main
     merged '{"v": 5}'
+    git -C "$REPO" remote remove origin
     graft
     [ "$status" -eq 0 ]
     [[ "$output" =~ "settings.json (common): not grafted, the live one is left as it is" ]]
-    [[ "$output" =~ "has no upstream for main" ]]
+    [[ "$output" =~ "has no remote origin" ]]
     [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "branch.main.merge set to another branch does not choose what goes live" {
+    graft
+    git -C "$REPO" checkout -q -b agent
+    echo '{"v": "agent"}' > "$REPO/common/.claude/settings.json"
+    git -C "$REPO" commit -q -am agent
+    git -C "$REPO" push -q origin agent
+    git -C "$REPO" config branch.main.merge refs/heads/agent
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "branch.main.remote set to the checkout does not make a local commit live" {
+    graft
+    git -C "$REPO" checkout -q -b agent
+    echo '{"v": "local"}' > "$REPO/common/.claude/settings.json"
+    git -C "$REPO" commit -q -am local
+    git -C "$REPO" config branch.main.remote .
+    git -C "$REPO" config branch.main.merge refs/heads/agent
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "an origin that is the checkout itself is refused" {
+    graft
+    git -C "$REPO" checkout -q -b agent
+    echo '{"v": "self"}' > "$REPO/common/.claude/settings.json"
+    git -C "$REPO" commit -q -am self
+    git -C "$REPO" branch -q -f main agent
+    for url in . "$REPO"; do
+        git -C "$REPO" remote set-url origin "$url"
+        graft
+        [ "$status" -eq 0 ]
+        [[ "$output" =~ "has itself as its origin" ]]
+        [ "$(cat "$LIVE")" = '{"v": 1}' ]
+    done
+}
+
+@test "an unpack folder a stopped graft left is removed" {
+    graft
+    mkdir -p "$XDG_DATA_HOME/eden/main/.unpack.AbC123/x"
+    merged '{"v": 6}'
+    graft
+    [ ! -e "$XDG_DATA_HOME/eden/main/.unpack.AbC123" ]
+    [ "$(cat "$LIVE")" = '{"v": 6}' ]
 }
 
 @test "a settings.json only in the checkout is not grafted" {
