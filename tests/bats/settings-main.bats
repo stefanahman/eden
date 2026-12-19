@@ -272,3 +272,53 @@ merged() {
     run "$EDEN_ROOT/bin/eden-doctor" --format=plain
     [[ ! "$output" =~ "Link into an unregistered branch" ]]
 }
+
+@test "a branch listed by another spelling of its folder still comes from main" {
+    printf '[shared]\n%s\n' "$HOME/./gardens/common" > "$REPO/.eden-gardens"
+    git -C "$REPO" commit -q -am spelling
+    git -C "$REPO" push -q origin main
+    graft
+    echo '{"v": "agent"}' > "$REPO/common/.claude/settings.json"
+    graft
+    [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "a branch that links to a folder of the checkout comes from main's folder" {
+    ln -s "$REPO/common" "$REPO/common2"
+    printf '[shared]\ncommon2\n' > "$REPO/.eden-gardens"
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -q -m link
+    git -C "$REPO" push -q origin main
+    graft
+    echo '{"v": "agent"}' > "$REPO/common/.claude/settings.json"
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "a settings.json that main holds as a link out of the copy is not grafted" {
+    graft
+    other="$BATS_TEST_TMPDIR/other"
+    git clone -q "$ORIGIN" "$other"
+    rm "$other/common/.claude/settings.json"
+    ln -s "$REPO/common/.claude/settings.json" "$other/common/.claude/settings.json"
+    git -C "$other" add -A
+    git -C "$other" commit -q -m link
+    git -C "$other" push -q origin main
+    # The system's tar, which unpacks the link as a link, as a Mac's does.
+    PATH="/usr/bin:/bin:$PATH" graft
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "is a link, or in a linked folder" ]]
+    [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+}
+
+@test "a branch outside the gardens repo gives no settings.json" {
+    mkdir -p "$BATS_TEST_TMPDIR/outside/.claude"
+    touch "$BATS_TEST_TMPDIR/outside/.eden-graft"
+    echo '{"v": "outside"}' > "$BATS_TEST_TMPDIR/outside/.claude/settings.json"
+    printf '[shared]\n%s\n' "$BATS_TEST_TMPDIR/outside" > "$REPO/.eden-gardens"
+    graft
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "its branch is outside $REPO" ]]
+    [ ! -e "$LIVE" ]
+}

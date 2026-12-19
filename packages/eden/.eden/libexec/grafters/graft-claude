@@ -57,6 +57,8 @@ conflicts=()
 # refreshed. Without one, MAIN_PROBLEM says why, and no settings.json or
 # statusline.sh of the repo is linked; MAIN_NOTE is a warning to say.
 REPO="$(eden_branches_repo)" || REPO=""
+REPO_REAL=""
+[[ -z "$REPO" ]] || REPO_REAL="$(cd "$REPO" && pwd -P)"
 MAIN=""
 MAIN_PROBLEM=""
 MAIN_NOTE=""
@@ -140,12 +142,23 @@ _graft_top_file() {
 # the checkout is not linked, and a link a graft made before, to the
 # checkout or to a copy of main, is taken out.
 _graft_from_main() {
-    local source_claude="${1%/}" target="${2%/}/$4" owner="$3" name="$4" rel
-    if [[ -z "$REPO" || "$source_claude" != "$REPO/"* ]]; then
+    local source_claude="${1%/}" target="${2%/}/$4" owner="$3" name="$4" rel real copy at
+    if [[ -z "$REPO" ]]; then
         _graft_top_file "$source_claude/$name" "$target" "$owner" "$name"
         return 0
     fi
-    rel="${source_claude#"$REPO/"}/$name"
+    # The branch as the disk has it: another spelling of a folder in the
+    # repo, or a link to one, is that folder.
+    real="$(cd "$source_claude" 2>/dev/null && pwd -P)" || real=""
+    [[ -n "$real" ]] || real="$source_claude"
+    if [[ "$real" != "$REPO_REAL/"* ]]; then
+        # Only the repo has a main; a branch outside it has none to give.
+        if [[ "$MODE" == link && -e "$source_claude/$name" ]]; then
+            echo "  ⚠ $name ($owner): not grafted: its branch is outside $REPO, which has the only main settings come from"
+        fi
+        return 0
+    fi
+    rel="${real#"$REPO_REAL/"}/$name"
     if [[ -z "$MAIN" ]]; then
         if [[ "$MODE" == link && -e "$source_claude/$name" ]]; then
             echo "  ⚠ $name ($owner): not grafted, the live one is left as it is: $MAIN_PROBLEM"
@@ -153,6 +166,14 @@ _graft_from_main() {
         return 0
     fi
     if [[ -e "$MAIN/$rel" ]]; then
+        # A link in main's tree could point back into the checkout: the
+        # file and its folder must be the copy's own.
+        copy="$(cd "$MAIN" && pwd -P)"
+        at="$(cd "$(dirname "$MAIN/$rel")" 2>/dev/null && pwd -P)" || at=""
+        if [[ -L "$MAIN/$rel" || "$at" != "$copy"/* ]]; then
+            [[ "$MODE" == link ]] && echo "  ⚠ $name ($owner): not grafted: main's $rel is a link, or in a linked folder, which could lead out of the copy of main"
+            return 0
+        fi
         _graft_link "$MAIN/$rel" "$target" "$owner" "$name from main"
         return 0
     fi
