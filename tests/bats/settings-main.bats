@@ -178,7 +178,8 @@ merged() {
 }
 
 @test "an origin that is the checkout itself, by any spelling, is refused" {
-    for url in . "$REPO" "$REPO/" "$REPO/.git" "file://$REPO" "file://$REPO/.git"; do
+    git -C "$REPO" worktree add -q "$BATS_TEST_TMPDIR/wt" -b wt
+    for url in . "$REPO" "$REPO/" "$REPO/.git" "file://$REPO" "file://$REPO/.git" "$BATS_TEST_TMPDIR/wt"; do
         rm -rf "$XDG_DATA_HOME/eden" "$HOME/.claude"
         git -C "$REPO" remote set-url origin "$url"
         graft
@@ -273,27 +274,53 @@ merged() {
     [[ ! "$output" =~ "Link into an unregistered branch" ]]
 }
 
-@test "a branch listed by another spelling of its folder still comes from main" {
-    printf '[shared]\n%s\n' "$HOME/./gardens/common" > "$REPO/.eden-gardens"
-    git -C "$REPO" commit -q -am spelling
-    git -C "$REPO" push -q origin main
+@test "a branch listed by another spelling of its folder is not grafted" {
     graft
+    printf '[shared]\n%s\n' "$HOME/./gardens/common" > "$REPO/.eden-gardens"
     echo '{"v": "agent"}' > "$REPO/common/.claude/settings.json"
     graft
-    [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "its branch is outside $REPO" ]]
     [ "$(cat "$LIVE")" = '{"v": 1}' ]
 }
 
-@test "a branch that links to a folder of the checkout comes from main's folder" {
-    ln -s "$REPO/common" "$REPO/common2"
-    printf '[shared]\ncommon2\n' > "$REPO/.eden-gardens"
-    git -C "$REPO" add -A
-    git -C "$REPO" commit -q -m link
-    git -C "$REPO" push -q origin main
-    graft
-    echo '{"v": "agent"}' > "$REPO/common/.claude/settings.json"
+@test "the checkout's branch list or a link there does not pick another of main's files" {
+    # main holds a second settings.json, as a project's or an app's would.
+    other="$BATS_TEST_TMPDIR/other"
+    git clone -q "$ORIGIN" "$other"
+    echo '{"v": "root"}' > "$other/.claude/settings.json"
+    git -C "$other" add -A
+    git -C "$other" commit -q -m root
+    git -C "$other" push -q origin main
     graft
     [ "$(cat "$LIVE")" = '{"v": 1}' ]
+    # The checkout lists the repo's root as a branch.
+    printf '[shared]\n.\n' > "$REPO/.eden-gardens"
+    graft
+    [[ "$output" =~ "not in a branch main's .eden-gardens lists" ]]
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+    # The checkout links common's .claude to the root's.
+    git -C "$REPO" checkout -q .eden-gardens
+    rm -rf "$REPO/common/.claude"
+    ln -s ../.claude "$REPO/common/.claude"
+    graft
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "a branch main holds as a link is not grafted" {
+    graft
+    other="$BATS_TEST_TMPDIR/other"
+    git clone -q "$ORIGIN" "$other"
+    ln -s common "$other/common2"
+    printf '[shared]\ncommon2\n' > "$other/.eden-gardens"
+    git -C "$other" add -A
+    git -C "$other" commit -q -m link
+    git -C "$other" push -q origin main
+    printf '[shared]\ncommon2\n' > "$REPO/.eden-gardens"
+    ln -s common "$REPO/common2"
+    PATH="/usr/bin:/bin:$PATH" graft
+    [ "$status" -eq 0 ]
+    [[ "$output" =~ "a link is on its way" ]]
 }
 
 @test "a settings.json that main holds as a link out of the copy is not grafted" {
@@ -308,8 +335,21 @@ merged() {
     # The system's tar, which unpacks the link as a link, as a Mac's does.
     PATH="/usr/bin:/bin:$PATH" graft
     [ "$status" -eq 0 ]
-    [[ "$output" =~ "is a link, or in a linked folder" ]]
-    [ "$(readlink "$LIVE")" = "$XDG_DATA_HOME/eden/main/current/common/.claude/settings.json" ]
+    [[ "$output" =~ "holds a link that leads out of it, common/.claude/settings.json, so the copy of main stays at" ]]
+    echo '{"v": "agent"}' > "$REPO/common/.claude/settings.json"
+    [ "$(cat "$LIVE")" = '{"v": 1}' ]
+}
+
+@test "a link that climbs out of main's tree keeps the copy where it was" {
+    graft
+    other="$BATS_TEST_TMPDIR/other"
+    git clone -q "$ORIGIN" "$other"
+    ln -s ../../../escape "$other/common/.claude/up"
+    git -C "$other" add -A
+    git -C "$other" commit -q -m up
+    git -C "$other" push -q origin main
+    PATH="/usr/bin:/bin:$PATH" graft
+    [[ "$output" =~ "holds a link that leads out of it, common/.claude/up" ]]
 }
 
 @test "a branch outside the gardens repo gives no settings.json" {

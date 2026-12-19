@@ -112,8 +112,43 @@ eden_main_dir() {
     printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/eden/main"
 }
 
+# _eden_link_out <dir>: prints the first link under dir, as a path in it,
+# whose target is absolute or climbs out of dir, and fails; succeeds when
+# there is none. A link from main's tree into the checkout would make an
+# edit there live.
+_eden_link_out() {
+    local root="$1" link rel target part out
+    local -a parts stack
+    while IFS= read -r link; do
+        rel="${link#"$root"/}"
+        target="$(readlink "$link")"
+        if [[ "$target" == /* ]]; then
+            printf '%s\n' "$rel"
+            return 1
+        fi
+        stack=()
+        IFS=/ read -r -a parts <<< "$(dirname "$rel")/$target"
+        out=""
+        for part in "${parts[@]}"; do
+            case "$part" in
+                ''|.) ;;
+                ..)
+                    if [[ ${#stack[@]} -eq 0 ]]; then out=1; break; fi
+                    unset 'stack[${#stack[@]}-1]'
+                    ;;
+                *) stack+=("$part") ;;
+            esac
+        done
+        if [[ -n "$out" ]]; then
+            printf '%s\n' "$rel"
+            return 1
+        fi
+    done < <(find "$root" -type l)
+    return 0
+}
+
 eden_main_refresh() {
-    local repo dir git url own gd sha tmp old
+    local repo dir git url own gd sha tmp old bad
     dir="$(eden_main_dir)"
     git="$dir.git"
     if ! repo="$(eden_branches_repo)"; then
@@ -127,9 +162,10 @@ eden_main_refresh() {
             return 1
         fi
         # The checkout itself, by any spelling (., its path, its .git,
-        # file://), would make its own commits main.
-        own="$(cd "$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
-        gd="$(cd "$repo" 2>/dev/null && git -C "${url#file://}" rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+        # file://, a worktree of it), would make its own commits main.
+        # A worktree of it shares its refs: compare the common git dir.
+        own="$(cd "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
+        gd="$(cd "$repo" 2>/dev/null && git -C "${url#file://}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || gd=""
         if [[ -n "$gd" && "$(cd "$gd" 2>/dev/null && pwd -P)" == "$own" ]]; then
             printf '%s has itself as its origin, so its main is not a remote one\n' "$repo" >&2
             return 1
@@ -176,6 +212,17 @@ eden_main_refresh() {
             return 1
         fi
         rm -f "$tmp.tar"
+        if ! bad="$(_eden_link_out "$tmp")"; then
+            rm -rf "$tmp"
+            if [[ -d "$dir/current/" ]]; then
+                printf 'main (%s) holds a link that leads out of it, %s, so the copy of main stays at %s\n' \
+                    "${sha:0:7}" "$bad" "$(readlink "$dir/current" | cut -c1-7)" >&2
+                printf '%s\n' "$dir/current"
+                return 0
+            fi
+            printf 'main (%s) holds a link that leads out of it, %s\n' "${sha:0:7}" "$bad" >&2
+            return 1
+        fi
         # Another graft may have unpacked the same commit meanwhile: mv
         # would then move this copy into that one.
         if [[ -d "$dir/$sha" ]]; then

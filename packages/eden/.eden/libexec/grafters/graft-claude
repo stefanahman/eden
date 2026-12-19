@@ -57,8 +57,6 @@ conflicts=()
 # refreshed. Without one, MAIN_PROBLEM says why, and no settings.json or
 # statusline.sh of the repo is linked; MAIN_NOTE is a warning to say.
 REPO="$(eden_branches_repo)" || REPO=""
-REPO_REAL=""
-[[ -z "$REPO" ]] || REPO_REAL="$(cd "$REPO" && pwd -P)"
 MAIN=""
 MAIN_PROBLEM=""
 MAIN_NOTE=""
@@ -141,24 +139,38 @@ _graft_top_file() {
 # the gardens repo it comes from the copy of main: one that is only in
 # the checkout is not linked, and a link a graft made before, to the
 # checkout or to a copy of main, is taken out.
+# _main_lists <rel>: main's .eden-gardens lists a branch that holds rel.
+_main_lists() {
+    local rel="$1" line folder
+    [[ "/$rel/" != */./* && "/$rel/" != */../* && "$rel" != *//* ]] || return 1
+    while IFS= read -r line; do
+        [[ "$line" =~ ^\[ ]] && continue
+        read -r folder _ <<< "$line"
+        [[ -n "$folder" && "$folder" != \#* ]] || continue
+        folder="$(eden_branch_expand "$folder")"
+        [[ "$folder" == /* ]] && { [[ "$folder" == "$REPO/"* ]] || continue; folder="${folder#"$REPO/"}"; }
+        folder="${folder%/}"
+        [[ "$rel" == "$folder/"* ]] && return 0
+    done < "$MAIN/.eden-gardens"
+    return 1
+}
+
 _graft_from_main() {
-    local source_claude="${1%/}" target="${2%/}/$4" owner="$3" name="$4" rel real copy at
+    local source_claude="${1%/}" target="${2%/}/$4" owner="$3" name="$4" rel copy at
     if [[ -z "$REPO" ]]; then
         _graft_top_file "$source_claude/$name" "$target" "$owner" "$name"
         return 0
     fi
-    # The branch as the disk has it: another spelling of a folder in the
-    # repo, or a link to one, is that folder.
-    real="$(cd "$source_claude" 2>/dev/null && pwd -P)" || real=""
-    [[ -n "$real" ]] || real="$source_claude"
-    if [[ "$real" != "$REPO_REAL/"* ]]; then
+    # The path as written, never as the checkout's disk resolves it: a link
+    # or a list there would pick which of main's files goes live.
+    if [[ "$source_claude" != "$REPO/"* ]]; then
         # Only the repo has a main; a branch outside it has none to give.
         if [[ "$MODE" == link && -e "$source_claude/$name" ]]; then
             echo "  ⚠ $name ($owner): not grafted: its branch is outside $REPO, which has the only main settings come from"
         fi
         return 0
     fi
-    rel="${real#"$REPO_REAL/"}/$name"
+    rel="${source_claude#"$REPO/"}/$name"
     if [[ -z "$MAIN" ]]; then
         if [[ "$MODE" == link && -e "$source_claude/$name" ]]; then
             echo "  ⚠ $name ($owner): not grafted, the live one is left as it is: $MAIN_PROBLEM"
@@ -166,12 +178,14 @@ _graft_from_main() {
         return 0
     fi
     if [[ -e "$MAIN/$rel" ]]; then
-        # A link in main's tree could point back into the checkout: the
-        # file and its folder must be the copy's own.
+        # main's own branch list must hold the branch, and the file must be
+        # where its path says in the copy: no . or .., and no link on the
+        # way, which could lead to another of main's files or out of the
+        # copy.
         copy="$(cd "$MAIN" && pwd -P)"
         at="$(cd "$(dirname "$MAIN/$rel")" 2>/dev/null && pwd -P)" || at=""
-        if [[ -L "$MAIN/$rel" || "$at" != "$copy"/* ]]; then
-            [[ "$MODE" == link ]] && echo "  ⚠ $name ($owner): not grafted: main's $rel is a link, or in a linked folder, which could lead out of the copy of main"
+        if [[ -L "$MAIN/$rel" || "$at" != "$copy/$(dirname "$rel")" ]] || ! _main_lists "$rel"; then
+            [[ "$MODE" == link ]] && echo "  ⚠ $name ($owner): not grafted: main's $rel is not in a branch main's .eden-gardens lists, or a link is on its way"
             return 0
         fi
         _graft_link "$MAIN/$rel" "$target" "$owner" "$name from main"
