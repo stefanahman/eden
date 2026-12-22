@@ -4,7 +4,7 @@
 #   1  an agent lands it
 #   2  an agent lands it after the fresh review; the morning digest is to
 #      list it (not built yet: pr-land tier <n> says a pull request's tier)
-#   3  Stefan lands it
+#   3  Stefan lands it, unless he has paused tier 3 ("pr-land --help")
 # A line is "<tier> <pattern>": * matches within a folder, ** any number
 # of folders. A path takes the highest tier of the lines that match it,
 # and tier 3 when none does.
